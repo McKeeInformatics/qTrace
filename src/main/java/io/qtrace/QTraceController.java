@@ -517,8 +517,9 @@ public class QTraceController {
     /**
      * Enables the "Upload" button whenever a .qtcert already exists on disk for the
      * currently open image — not only right after a fresh stamp in this session.
-     * Scans every case_&lt;id&gt;/certs/*.qtcert under the export dir for one whose
-     * subject.image_sha256 matches the open image, keeping the most recently issued.
+     * Scans every case_&lt;id&gt;/certs/*.qtcert under the export dir for one whose image
+     * ({@code subject.image_sha256}, {@code signed.subject.image_sha256} in 1.2) is the open one,
+     * keeping the most recently issued.
      */
     private void refreshPushAvailability() {
         if (panel == null) return;
@@ -558,14 +559,11 @@ public class QTraceController {
                         for (Path certFile : (Iterable<Path>) certFiles
                                 .filter(p -> p.toString().endsWith(".qtcert"))::iterator) {
                             try {
-                                JsonObject cert = JsonParser.parseString(Files.readString(certFile)).getAsJsonObject();
-                                JsonObject subject = cert.has("subject") ? cert.getAsJsonObject("subject") : null;
-                                String certImageHash = subject != null && subject.has("image_sha256")
-                                    && !subject.get("image_sha256").isJsonNull()
-                                    ? subject.get("image_sha256").getAsString() : null;
-                                if (!imageHash.equals(certImageHash)) continue;
-                                Instant t = cert.has("issued_at")
-                                    ? Instant.parse(cert.get("issued_at").getAsString()) : Instant.EPOCH;
+                                // Every format (1.0/1.1 top-level, 1.2 signed.*): one reader in Core.
+                                io.qtrace.chain.CertificateFacts.Summary facts = io.qtrace.chain.CertificateFacts.summary(
+                                    JsonParser.parseString(Files.readString(certFile)).getAsJsonObject());
+                                if (facts == null || !imageHash.equals(facts.imageSha256())) continue;
+                                Instant t = facts.issuedAt() != null ? facts.issuedAt() : Instant.EPOCH;
                                 if (bestTime == null || t.isAfter(bestTime)) {
                                     bestTime = t;
                                     bestCert = certFile;
@@ -620,16 +618,15 @@ public class QTraceController {
         }
     }
 
-    /** Rebuilds a ValidationStamp from a .qtcert's embedded validation payload (cert issued in a prior session). */
+    /**
+     * Rebuilds a ValidationStamp from the session a certificate certifies (cert issued in a prior
+     * session): embedded in a 1.0/1.1 .qtcert, in the sealed {@code <certId>.qtsession} of a 1.2 one.
+     */
     private ValidationStamp buildStampFromCert(Path certFile) {
-        try {
-            JsonObject cert = JsonParser.parseString(Files.readString(certFile)).getAsJsonObject();
-            JsonObject payload = cert.getAsJsonObject("qtrace_payload");
-            JsonObject v = payload.getAsJsonObject("validation");
-            return stampFromValidation(v, cert.has("case_id") ? cert.get("case_id").getAsString() : null);
-        } catch (Exception e) {
+        io.qtrace.chain.CertificateFacts.Stamped stamped = io.qtrace.chain.CertificateFacts.stamped(certFile);
+        if (stamped == null || !stamped.session().has("validation") || !stamped.session().get("validation").isJsonObject())
             return null;
-        }
+        return stampFromValidation(stamped.session().getAsJsonObject("validation"), stamped.caseId());
     }
 
     /** A ValidationStamp from a {@code validation} object (of a .qtcert payload or of a .qtrace session). */
@@ -1681,7 +1678,10 @@ public class QTraceController {
                     JsonArray sessions = qtroot.getAsJsonArray("sessions");
                     JsonObject lastSession = sessions.get(sessions.size() - 1).getAsJsonObject();
                     JsonObject imageRoot = qtroot.getAsJsonObject("image");
-                    Path certPath = ep.buildCertificate(lastStamp, lastSession, imageRoot, outDir);
+                    // The record's files the certificate signs (1.2 manifest): the ones Upload sends.
+                    List<RecordFile> recordFiles = RecordFile.of(lastThumbnailPath, lastGeojsonPath,
+                        logger.getKnownClassifiers().values(), logger.getImportedFiles().values());
+                    Path certPath = ep.buildCertificate(lastStamp, lastSession, imageRoot, outDir, recordFiles);
                     if (certPath != null) {
                         lastCertPath = certPath;
                         QTraceExporter.appendExternalFile(outFile, "cert", certPath);

@@ -25,6 +25,7 @@ import qupath.lib.gui.QuPathGUI;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -75,9 +76,30 @@ public interface QTracePlugin {
     /**
      * Builds a .qtcert certificate and appends to chain.jsonl.
      * Returns the path to the written .qtcert, or null if not supported / no key available.
+     * The hook of a Compliance that predates {@link #buildCertificate(ValidationStamp, JsonObject,
+     * JsonObject, Path, List)} (1.1 certificates, Compliance 1.2.7 and before): Core no longer calls it.
      */
     default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
                                    JsonObject imageRoot, Path exportDir) { return null; }
+
+    /**
+     * Builds the stamp's certificate: a 1.2 certificate signs a manifest of the record's files
+     * (docs/architecture/certificate-v1.2.md 5.3), so the stamp hands them over, in the order and
+     * under the names the Upload module sends them ({@link RecordFile#of}). Its sealed session
+     * ({@code <certId>.qtsession}) is written next to it. Returns the path to the written .qtcert,
+     * or null if not supported / no key available. A Compliance that only knows the older hook
+     * gets that one, without the files.
+     */
+    default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
+                                  JsonObject imageRoot, Path exportDir, List<RecordFile> files) {
+        return buildCertificate(stamp, sessionPayload, imageRoot, exportDir);
+    }
+
+    /**
+     * The meaning of the signature the certificate will carry (21 CFR 11.50), shown beside the
+     * stamp dialog's attestation box: the text the validator agrees to is the one signed.
+     */
+    default String certificateSigningMeaning() { return ValidationStamp.SIGNING_MEANING; }
 
     /**
      * Builds the compact digest that would be sent to the report endpoint, as a

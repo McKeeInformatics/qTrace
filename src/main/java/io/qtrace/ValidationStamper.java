@@ -209,7 +209,7 @@ public class ValidationStamper {
         notesArea.setStyle(FIELD);
 
         // Attestation checkbox only shown when Compliance is present (signing has legal meaning)
-        CheckBox attestationBox = ep != null ? new CheckBox(ValidationStamp.SIGNING_MEANING) : null;
+        CheckBox attestationBox = ep != null ? new CheckBox(ep.certificateSigningMeaning()) : null;
         if (attestationBox != null) {
             attestationBox.setWrapText(true);
             attestationBox.setMaxWidth(360);

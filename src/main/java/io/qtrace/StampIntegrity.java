@@ -90,7 +90,7 @@ public final class StampIntegrity {
 
     /**
      * The .qtcert payload of the latest stamped session, in {@code <exportDir>/case_<caseId>/certs/}
-     * - the signed session text for v1.1 certificates (see {@link #signedPayload}), the sealed
+     * - the signed session text for v1.1 certificates (see {@link io.qtrace.chain.CertificateFacts#stamped}), the sealed
      * session ({@code <certId>.qtsession}) for v1.2 ones, once its bytes are the ones they sign.
      */
     public static JsonObject findCertPayload(JsonObject root, java.nio.file.Path exportDir) {
@@ -156,13 +156,13 @@ public final class StampIntegrity {
     /**
      * The session a .qtcert certifies, read without building its JSON tree: the signed text
      * (v1.1, {@code qtrace_payload_json}) when there is one, else the readable copy — the same
-     * choice as {@link #signedPayload}; a 1.2 certificate carries no session, its sealed session
+     * choice as {@link io.qtrace.chain.CertificateFacts#stamped}; a 1.2 certificate carries no session, its sealed session
      * next to it does. Null when the file is not a certificate.
      */
     static String sessionIdOf(java.nio.file.Path cert) {
         String id = embeddedSessionIdOf(cert);
         if (id != null) return id;
-        java.nio.file.Path sealed = sealedSessionOf(cert);
+        java.nio.file.Path sealed = io.qtrace.chain.CertificateFacts.sealedSessionOf(cert);
         if (sealed == null || !java.nio.file.Files.isRegularFile(sealed)) return null;
         try (com.google.gson.stream.JsonReader r = new com.google.gson.stream.JsonReader(
                 java.nio.file.Files.newBufferedReader(sealed))) {
@@ -174,13 +174,6 @@ public final class StampIntegrity {
             }
         } catch (Exception ignored) {}
         return null;
-    }
-
-    /** {@code <certId>.qtsession} next to {@code <certId>.qtcert}, where a 1.2 stamp writes it. */
-    private static java.nio.file.Path sealedSessionOf(java.nio.file.Path cert) {
-        String name = cert.getFileName().toString();
-        return name.endsWith(".qtcert")
-            ? cert.resolveSibling(name.substring(0, name.length() - ".qtcert".length()) + ".qtsession") : null;
     }
 
     private static String embeddedSessionIdOf(java.nio.file.Path cert) {
@@ -221,14 +214,9 @@ public final class StampIntegrity {
 
     /** The stamped session a .qtcert carries, when it is the one of {@code sessionId}; else null. */
     private static JsonObject payloadOf(java.nio.file.Path cert, String sessionId) {
-        try {
-            if (!java.nio.file.Files.isRegularFile(cert)) return null;
-            JsonObject doc = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(cert)).getAsJsonObject();
-            JsonObject payload = io.qtrace.chain.CertificateV12.is(doc) ? sealedPayload(doc, sealedSessionOf(cert)) : signedPayload(doc);
-            return payload != null && sessionId.equals(str(payload, "session_id", null)) ? payload : null;
-        } catch (Exception e) {
-            return null;
-        }
+        io.qtrace.chain.CertificateFacts.Stamped stamped = io.qtrace.chain.CertificateFacts.stamped(cert);
+        JsonObject payload = stamped != null ? stamped.session() : null;
+        return payload != null && sessionId.equals(str(payload, "session_id", null)) ? payload : null;
     }
 
     /** File name of the certificate a stamped session points to, or null (older records, Core). */
@@ -242,32 +230,6 @@ public final class StampIntegrity {
             if (name != null && !name.contains("/") && !name.contains("\\")) found = name;
         }
         return found;
-    }
-
-    /**
-     * The stamped session of a 1.2 certificate: the session of its sealed session file, only when the
-     * certificate verifies and the file is the one it signs (bytes, certificate ID, case commitment,
-     * steps); null otherwise, and for a sealed session stored encrypted, which only a key holder reads.
-     */
-    private static JsonObject sealedPayload(JsonObject cert, java.nio.file.Path sealed) throws java.io.IOException {
-        if (sealed == null || !java.nio.file.Files.isRegularFile(sealed) || !io.qtrace.chain.CertificateV12.check(cert, null).valid())
-            return null;
-        JsonObject q = io.qtrace.chain.CertificateV12.checkContent(cert, java.nio.file.Files.readAllBytes(sealed),
-            java.util.Map.of()).qtsession();
-        return q != null ? q.getAsJsonObject("session") : null;
-    }
-
-    /**
-     * The stamped session of a .qtcert: in v1.1 the signed text (qtrace_payload_json) — covered by
-     * the signature, unlike the readable qtrace_payload copy; in v1.0 the readable copy.
-     */
-    static JsonObject signedPayload(JsonObject cert) {
-        if (cert.has("qtrace_payload_json") && cert.get("qtrace_payload_json").isJsonPrimitive()) {
-            try {
-                return com.google.gson.JsonParser.parseString(cert.get("qtrace_payload_json").getAsString()).getAsJsonObject();
-            } catch (Exception ignored) {}
-        }
-        return obj(cert, "qtrace_payload");
     }
 
     /** Last session carrying a validation block (sessions exported without a stamp are skipped). */

@@ -31,6 +31,9 @@ import java.util.List;
  * Each leaf is SHA-256( step.toString().getBytes(UTF-8) ).
  * Interior nodes are SHA-256( leftHash || rightHash ) in bytes.
  * Odd-length lists duplicate the last node (standard Bitcoin-style pairing).
+ *
+ * <p>The 1.0/1.1 root, no longer written: certificate 1.2 uses {@link CertificateV12#merkleRoot}
+ * (RFC 6962). Kept for a Compliance 1.2.7 or older that still builds 1.1 certificates on this Core.
  */
 public final class MerkleTree {
 

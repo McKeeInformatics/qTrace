@@ -134,6 +134,13 @@ class CertVectorsTest {
     }
 
     @Test
+    void theOneMeaningOfA12SignatureIsTheSpecs() throws Exception {
+        JsonObject signing = read("v1.2/record/certs/qtc_01KB3Z8Q4M7V2J6T9R1X5N0C8D.qtcert").getAsJsonObject("signed").getAsJsonObject("signing");
+        assertEquals(signing.get("meaning").getAsString(), CertificateV12.SIGNING_MEANING);
+        assertEquals(signing.get("meaning_id").getAsString(), CertificateV12.SIGNING_MEANING_ID);
+    }
+
+    @Test
     void aReformattedCertificateIsValidButNotCanonical() throws Exception {
         byte[] raw = Files.readAllBytes(VECTORS.resolve("v1.2/tampered/cert-v1.2-reformatted.qtcert"));
         CertificateV12.Check check = CertificateV12.check(JsonParser.parseString(new String(raw, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject(), raw);

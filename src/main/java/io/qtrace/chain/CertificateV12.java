@@ -58,6 +58,13 @@ public final class CertificateV12 {
     public static final String MERKLE_SCHEME = "rfc6962-sha256-jcs/1";
     public static final String QTSESSION_FORMAT = "qtsession/1";
 
+    /** {@code signed.signing}: the one meaning of a 1.2 signature (21 CFR 11.50, spec 10.1, question Q5),
+     *  naming what the certificate identifies: its sealed session, the files it lists, the qpdata. */
+    public static final String SIGNING_MEANING = "I, the named validator, attest that the analysis record identified by "
+        + "this certificate (its sealed session, the files it lists and the qpdata it names) produces results suitable "
+        + "for the stated scope.";
+    public static final String SIGNING_MEANING_ID = "qtrace/validation/2";
+
     private static final BigDecimal SAFE_INTEGER = BigDecimal.valueOf((1L << 53) - 1);
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern CERT_ID = Pattern.compile("qtc_[0-9A-HJKMNP-TV-Z]{26}");
