@@ -43,7 +43,9 @@ import java.util.TreeMap;
  * Checks, from QuPath, the certificate of an image's latest stamp — what only qtrace-verify
  * did so far: the .qtcert the .qtrace references is still there and unchanged, listed in
  * chain.jsonl with the same hash, its parent present and unchanged, and its Ed25519 signature
- * valid (v1.0: 16 fields; v1.1: 17, the signed session text included).
+ * valid (v1.0: 16 fields; v1.1: 17, the signed session text included; v1.2: JCS of its signed
+ * values, {@link CertificateV12}). A 1.2 certificate carries no content: its stamped session lives
+ * in {@code <certId>.qtsession} next to it, which must be the one it signs.
  *
  * <p>What a file is follows the rule every qTrace verifier shares (TypeScript, Python, Java;
  * docs/architecture/certificate-v1.2.md § 7.1, {@link #format}): a certificate in a format this
@@ -72,7 +74,7 @@ public final class CertificateCheck {
         Path certPath = caseDir.resolve("certs").resolve(fileName);
 
         if (!Files.exists(certPath)) {
-            out.add(new Finding(Kind.CERTIFICATE, fileName, "present at the stamp", "missing — deleted after the stamp"));
+            out.add(new Finding(Kind.CERTIFICATE, fileName, "present at the stamp", "missing - deleted after the stamp"));
             return out;
         }
         String sha;
@@ -110,7 +112,7 @@ public final class CertificateCheck {
         else if (!sha.equals(str(entry, "certificate_sha256")))
             out.add(new Finding(Kind.CERTIFICATE, "chain.jsonl", "hash of " + fileName, "differs from the file"));
 
-        String parentSha = str(obj(cert, "chain"), "parent_certificate_sha256");
+        String parentSha = str(obj(format == Format.V1_2 ? obj(cert, "signed") : cert, "chain"), "parent_certificate_sha256");
         if (parentSha != null) {
             String parentId = idByHash.get(parentSha);
             Path parentPath = parentId != null ? caseDir.resolve("certs").resolve(parentId + ".qtcert") : null;
@@ -125,7 +127,14 @@ public final class CertificateCheck {
         if (format == Format.UNSUPPORTED) {
             // Not a bad signature: a format newer than this Core (or no certificate at all).
             out.add(new Finding(Kind.CERTIFICATE, fileName + " format",
-                "a format this qTrace reads (1.0, 1.1)", "unsupported (" + marker(cert) + ") - update qTrace to check it"));
+                "a format this qTrace reads (1.0, 1.1, 1.2)", "unsupported (" + marker(cert) + ") - update qTrace to check it"));
+            return out;
+        }
+        if (format == Format.V1_2) {
+            if (!CertificateV12.check(cert, null).valid())
+                out.add(new Finding(Kind.CERTIFICATE, fileName + " signature", "valid", "INVALID"));
+            else
+                out.addAll(sealedSessionFindings(cert, caseDir.resolve("certs").resolve(certId + ".qtsession")));
             return out;
         }
         if (payloadMismatch(cert))
@@ -138,12 +147,14 @@ public final class CertificateCheck {
 
     // ── Format (docs/architecture/certificate-v1.2.md § 7.1) ──────────────────────────────
 
-    /** What a certificate file is. v1.2 slots in here once it exists. */
+    /** What a certificate file is. */
     public enum Format {
         /** {@code qtcert_version} absent or "1.0": 16 signed fields. */
         V1_0,
         /** "1.1": 17 signed fields, the embedded session text included. */
         V1_1,
+        /** "1.2" and {@code signed.format} "qtcert/1.2": a public proof without content ({@link CertificateV12}). */
+        V1_2,
         /** {@code qtcert_proof} "legacy/1": the public proof of a 1.0/1.1 certificate. */
         LEGACY_1,
         /** Anything else: a format this Core does not know - never reported as a bad signature. */
@@ -154,13 +165,37 @@ public final class CertificateCheck {
         if (doc == null) return Format.UNSUPPORTED;
         if (doc.has("qtcert_proof")) return isString(doc.get("qtcert_proof"), "legacy/1") ? Format.LEGACY_1 : Format.UNSUPPORTED;
         if (!doc.has("qtcert_version") || isString(doc.get("qtcert_version"), "1.0")) return Format.V1_0;
-        return isString(doc.get("qtcert_version"), "1.1") ? Format.V1_1 : Format.UNSUPPORTED;
+        if (isString(doc.get("qtcert_version"), "1.1")) return Format.V1_1;
+        return CertificateV12.is(doc) ? Format.V1_2 : Format.UNSUPPORTED;
     }
 
-    /** The marker that made a file unsupported, for the message ("qtcert_version \"1.2\""). */
+    /** The marker that made a file unsupported, for the message ("qtcert_version \"1.3\""). */
     private static String marker(JsonObject doc) {
         if (doc.has("qtcert_proof")) return "qtcert_proof " + doc.get("qtcert_proof");
+        JsonObject signed = obj(doc, "signed");
+        if (isString(doc.get("qtcert_version"), "1.2") && signed != null && signed.has("format"))
+            return "qtcert_version \"1.2\" with signed.format " + signed.get("format");
         return "qtcert_version " + doc.get("qtcert_version");
+    }
+
+    /**
+     * A 1.2 certificate's sealed session, next to it: present, the bytes it signs, and (unless stored
+     * encrypted, whose content only a key holder can check) its certificate ID, case commitment,
+     * steps and Merkle root. The other files of its manifest are the session's own satellites,
+     * checked by {@link StampIntegrity} from the session.
+     */
+    private static List<Finding> sealedSessionFindings(JsonObject cert, Path qtsession) {
+        String name = qtsession.getFileName().toString();
+        if (!Files.isRegularFile(qtsession))
+            return List.of(new Finding(Kind.CERTIFICATE, name, "present at the stamp", "missing - deleted after the stamp"));
+        try {
+            List<Finding> out = new ArrayList<>();
+            for (CertificateV12.Problem p : CertificateV12.checkContent(cert, Files.readAllBytes(qtsession), Map.of()).problems())
+                out.add(new Finding(Kind.CERTIFICATE, name, "as the certificate signs it", p.message()));
+            return out;
+        } catch (Exception e) {
+            return List.of(new Finding(Kind.CERTIFICATE, name, "readable", "unreadable: " + e.getMessage()));
+        }
     }
 
     private static boolean isString(JsonElement e, String value) {
@@ -177,6 +212,7 @@ public final class CertificateCheck {
      */
     public static Verdict verify(JsonObject doc) {
         if (format(doc) == Format.UNSUPPORTED) return Verdict.UNSUPPORTED;
+        if (format(doc) == Format.V1_2) return CertificateV12.check(doc, null).valid() ? Verdict.VALID : Verdict.INVALID;
         return !payloadMismatch(doc) && signatureValid(doc) ? Verdict.VALID : Verdict.INVALID;
     }
 
@@ -190,6 +226,7 @@ public final class CertificateCheck {
         Format format = format(cert);
         if (format == Format.UNSUPPORTED) return false;
         if (format == Format.LEGACY_1) return legacyProofValid(cert);
+        if (format == Format.V1_2) return CertificateV12.check(cert, null).valid();
         try {
             String did = str(obj(cert, "validator"), "validator_id");
             String sig = str(obj(cert, "signature"), "value");

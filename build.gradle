@@ -30,6 +30,9 @@ dependencies {
     compileOnly 'com.google.code.gson:gson:2.10.1'
     compileOnly 'ch.qos.logback:logback-classic:1.4.14'
     implementation 'org.eclipse.jgit:org.eclipse.jgit:6.7.0.202309050840-r'
+    // RFC 8785 (JSON Canonicalization Scheme), the reference implementation (cyberphone): what a
+    // v1.2 certificate signs and how its Merkle leaves are hashed (docs/architecture/certificate-v1.2.md).
+    implementation 'io.github.erdtman:java-json-canonicalization:1.1'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.1'
     testImplementation 'com.google.code.gson:gson:2.10.1'
