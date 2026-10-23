@@ -57,6 +57,10 @@ public final class CertificateV12 {
     public static final String CASE_SCHEME = "qtrace-case-commit/1";
     public static final String MERKLE_SCHEME = "rfc6962-sha256-jcs/1";
     public static final String QTSESSION_FORMAT = "qtsession/1";
+    /** {@code signed.second_factor.format}, and the format of the attestation's claims (section 5.2.1, decision D7). */
+    public static final String SECOND_FACTOR_FORMAT = "qtrace-second-factor/1";
+    private static final String SECOND_FACTOR_TYP = "qtrace-second-factor+jwt";
+    private static final Pattern COMPACT_JWS = Pattern.compile("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
 
     /** {@code signed.signing}: the one meaning of a 1.2 signature (21 CFR 11.50, spec 10.1, question Q5),
      *  naming what the certificate identifies: its sealed session, the files it lists, the qpdata. */
@@ -128,8 +132,13 @@ public final class CertificateV12 {
         string(signature.get("value"), "signature.value", B64URL, false, false);
         JsonElement signedElement = doc.get("signed");
         if (!numbersOk(signedElement)) fail("signed holds a number that is not an integer within 2^53 - 1");
-        JsonObject s = keys(signedElement, Set.of("case", "certificate_id", "chain", "files", "format", "issued_at",
-            "session", "signing", "stamp", "subject", "validator"), "signed");
+        // second_factor is the one optional key (section 5.2.1): absent when the stamp has none, never null.
+        boolean hasSecondFactor = signedElement != null && signedElement.isJsonObject()
+            && signedElement.getAsJsonObject().has("second_factor");
+        Set<String> signedKeys = new HashSet<>(Set.of("case", "certificate_id", "chain", "files", "format", "issued_at",
+            "session", "signing", "stamp", "subject", "validator"));
+        if (hasSecondFactor) signedKeys.add("second_factor");
+        JsonObject s = keys(signedElement, signedKeys, "signed");
         JsonObject kase = keys(s.get("case"), Set.of("commitment", "scheme"), "signed.case");
         if (!isString(kase.get("scheme"), CASE_SCHEME)) fail("signed.case.scheme is not " + CASE_SCHEME);
         string(kase.get("commitment"), "signed.case.commitment", HEX64, false, false);
@@ -157,6 +166,46 @@ public final class CertificateV12 {
         string(validator.get("did"), "signed.validator.did", DID_KEY, false, false);
         string(validator.get("display_name"), "signed.validator.display_name", null, false, false);
         if (!isString(validator.get("key_algorithm"), "Ed25519")) fail("signed.validator.key_algorithm is not \"Ed25519\"");
+        if (hasSecondFactor) secondFactor(s.get("second_factor"));
+    }
+
+    /**
+     * {@code signed.second_factor} (section 5.2.1, decision D7): qtrace.ca's attestation that the
+     * validator proved a second factor for this stamp, signed by the validator with the rest. Its shape
+     * only: its own RS256 signature (qtrace.ca's licence key) is checked by who holds that key (the
+     * security module, before the stamp), not by the certificate's verdict.
+     */
+    private static void secondFactor(JsonElement element) {
+        JsonObject sf = keys(element, Set.of("attestation", "format"), "signed.second_factor");
+        if (!isString(sf.get("format"), SECOND_FACTOR_FORMAT)) fail("signed.second_factor.format is not " + SECOND_FACTOR_FORMAT);
+        string(sf.get("attestation"), "signed.second_factor.attestation", COMPACT_JWS, false, false);
+        String[] parts = sf.get("attestation").getAsString().split("\\.");
+        JsonObject header = jwsObject(parts[0], "the second-factor attestation header");
+        if (!isString(header.get("alg"), "RS256") || !isString(header.get("typ"), SECOND_FACTOR_TYP))
+            fail("the second-factor attestation is not an RS256 " + SECOND_FACTOR_TYP);
+        JsonObject claims = jwsObject(parts[1], "the second-factor attestation claims");
+        if (!isString(claims.get("format"), SECOND_FACTOR_FORMAT) || !isString(claims.get("purpose"), "stamp"))
+            fail("the second-factor attestation is not one for a stamp");
+        for (String k : List.of("nonce", "sub", "verified_at")) {
+            String v = text(claims.get(k));
+            if (v == null || v.isEmpty()) fail("the second-factor attestation has no " + k);
+        }
+    }
+
+    /** One segment of a compact JWS as a JSON object: base64url, UTF-8, strict JSON. */
+    private static JsonObject jwsObject(String segment, String where) {
+        JsonElement value;
+        try {
+            if (segment.length() % 4 == 1) throw new IllegalArgumentException("not base64url");
+            String text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(Base64.getUrlDecoder().decode(segment))).toString();
+            value = Jcs.parseStrict(text);
+        } catch (CharacterCodingException | RuntimeException e) {
+            throw new IllegalArgumentException(where + " is not base64url JSON");
+        }
+        if (value == null || !value.isJsonObject()) fail(where + " is not a JSON object");
+        return value.getAsJsonObject();
     }
 
     private static void manifest(JsonElement filesElement) {
