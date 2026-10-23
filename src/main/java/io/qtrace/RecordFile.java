@@ -32,7 +32,7 @@ import java.util.Set;
 
 /**
  * One file of a record, as the stamp hands it to the certificate
- * ({@link QTracePlugin#buildCertificate(ValidationStamp, com.google.gson.JsonObject, com.google.gson.JsonObject, Path, List)}):
+ * ({@link QTracePlugin#buildCertificate(ValidationStamp, com.google.gson.JsonObject, com.google.gson.JsonObject, Path, List, List)}):
  * a v1.2 certificate signs an entry of its manifest for each one (docs/architecture/certificate-v1.2.md 5.3).
  * The sealed session ({@code role session}) is written by the certificate itself, so it is never one of these.
  *

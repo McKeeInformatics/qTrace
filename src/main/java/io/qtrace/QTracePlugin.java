@@ -77,22 +77,41 @@ public interface QTracePlugin {
      * Builds a .qtcert certificate and appends to chain.jsonl.
      * Returns the path to the written .qtcert, or null if not supported / no key available.
      * The hook of a Compliance that predates {@link #buildCertificate(ValidationStamp, JsonObject,
-     * JsonObject, Path, List)} (1.1 certificates, Compliance 1.2.7 and before): Core no longer calls it.
+     * JsonObject, Path, List, List)} (1.1 certificates, Compliance 1.2.7 and before): Core no longer
+     * calls it directly.
      */
     default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
                                    JsonObject imageRoot, Path exportDir) { return null; }
 
     /**
-     * Builds the stamp's certificate: a 1.2 certificate signs a manifest of the record's files
-     * (docs/architecture/certificate-v1.2.md 5.3), so the stamp hands them over, in the order and
-     * under the names the Upload module sends them ({@link RecordFile#of}). Its sealed session
-     * ({@code <certId>.qtsession}) is written next to it. Returns the path to the written .qtcert,
-     * or null if not supported / no key available. A Compliance that only knows the older hook
-     * gets that one, without the files.
+     * The hook of a Compliance released with Core 1.2.12 (SEC-5.6): the stamp and the proofs modules
+     * joined to it in the dialog ({@link StampEvidence}, e.g. the security module's second-factor
+     * attestation), without the record's files. A Compliance that predates them does not override
+     * this one: the stamp is certified without them. Core no longer calls it directly.
      */
     default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
-                                  JsonObject imageRoot, Path exportDir, List<RecordFile> files) {
+                                   JsonObject imageRoot, Path exportDir,
+                                   List<StampEvidence> evidence) {
         return buildCertificate(stamp, sessionPayload, imageRoot, exportDir);
+    }
+
+    /**
+     * Builds the stamp's certificate, the hook Core calls. A 1.2 certificate signs a manifest of
+     * the record's files (docs/architecture/certificate-v1.2.md 5.3), so the stamp hands them over,
+     * in the order and under the names the Upload module sends them ({@link RecordFile#of}), and
+     * the proofs modules joined to the stamp ({@link StampEvidence}): the second-factor attestation
+     * is signed with it (5.2, decision D7). Its sealed session ({@code <certId>.qtsession}) is
+     * written next to it. Returns the path to the written .qtcert, or null if not supported / no
+     * key available. A Compliance that only knows an older hook gets the evidence one (which falls
+     * back on the four-argument one), without the files.
+     *
+     * @param files    the record's files, never null (empty when there are none)
+     * @param evidence the proofs joined to this stamp, never null (empty when there are none)
+     */
+    default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
+                                  JsonObject imageRoot, Path exportDir,
+                                  List<RecordFile> files, List<StampEvidence> evidence) {
+        return buildCertificate(stamp, sessionPayload, imageRoot, exportDir, evidence);
     }
 
     /**
