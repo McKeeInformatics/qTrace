@@ -241,26 +241,75 @@ public class ActionLogger implements WorkflowListener {
     // can identify which detections were just removed even though changed() is empty.
     private final List<JsonObject>        lastSelectedDetections = new ArrayList<>();
     private PathObjectSelectionListener   selectionListener      = null;
+    // Whether the current selection was set by a recorded command (selectAnnotations(),
+    // resetSelection()…): false once the user selects by hand. A command that runs on the
+    // selection is then given the objects it ran on (SelectionScope) — QuPath records none.
+    private volatile boolean              selectionSetByScript   = false;
+
+    // The session's capture pauses — declared before the listener that reads them.
+    private CapturePauses pauses = new CapturePauses();
+
+    // Undo / Redo (docs/architecture/undo-redo.md, "Design"): one number per QuPath action, and
+    // which of them QuPath's own undo stack leaves in force - read from it (UndoLine), never from a key.
+    private volatile ActionHistory history = new ActionHistory();
+    // Every change to the capture, never going back: what the "already stamped" reminder compares.
+    private final CaptureChanges changes = new CaptureChanges();
+    private final java.util.concurrent.atomic.AtomicBoolean undoFollowPending = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile boolean undoFollowed = true;
+    // The action an annotation's capture goes to: a hand edit (FX thread) opens one of its own, so two
+    // drawings within the 400 ms debounce are two actions; a command's (off the FX thread) is the command's.
+    private final Map<UUID, Long> annotationActionOf = new ConcurrentHashMap<>();
+    // Added (not edited): a command's step captured in its action means the command made it.
+    private final Set<UUID> annotationAdded = ConcurrentHashMap.newKeySet();
+    // The drawing opened in this FX pulse: a command adding an annotation on the FX thread writes its step in the same call.
+    private volatile long pulseDrawing;
+    // The action a hand edit's debounced step is captured for (set around its addStep, FX thread).
+    private volatile Long captureInto;
+    // The action a correction batch's first removal happened in (its step, "Delete selected objects", is captured in it).
+    private volatile long detectionBatchAction, annotationBatchAction;
+    // The bench (tools/undo-repro) drives a copy of QuPath 0.7.0's manager instead of the running QuPath's.
+    private static volatile Object undoManagerForTest;
 
     private final PathObjectHierarchyListener hierarchyListener = event -> {
+        // Every snapshot QuPath takes, and every Undo / Redo, comes with a hierarchy event.
+        scheduleFollowUndo();
+        // Off the FX thread, a command is running (no hand tool works there): never part of a drawing.
+        leaveDrawingOffFx();
         var type      = event.getEventType();
         boolean ready = System.currentTimeMillis() - attachTime >= 800;
         if (!ready) return;
 
         Collection<PathObject> changed = event.getChangedObjects();
 
+        // Capture paused: nothing is recorded, what is done is counted and declared (CapturePauses).
+        // Annotations always; detections only removed by hand — a command's own are its step's.
+        if (pauses.isPaused()) {
+            if (!scriptRunning && type != PathObjectHierarchyEvent.HierarchyEventType.OTHER_STRUCTURE_CHANGE) {
+                int annotations = 0, detections = 0;
+                for (PathObject o : changed) {
+                    if (o.isAnnotation()) annotations++;
+                    else if (o.isDetection() && type == PathObjectHierarchyEvent.HierarchyEventType.REMOVED) detections++;
+                }
+                pauses.missedChange("annotation", annotations);
+                pauses.missedChange("detection removed", detections);
+            }
+            return;
+        }
+
         // New manual annotation drawn — skipped during a hooked file import, which is
         // captured as a single "Import objects from file" step by recordFileImport() instead.
         if (type == PathObjectHierarchyEvent.HierarchyEventType.ADDED && !scriptRunning && !importInProgress) {
             for (PathObject obj : changed) {
-                if (obj.isAnnotation()) scheduleAnnotationCapture(obj);
+                if (!obj.isAnnotation()) continue;
+                annotationAdded.add(obj.getID());
+                scheduleAnnotationCapture(obj);
             }
         }
 
         // Annotation deleted — remove it from the meta-script
         if (type == PathObjectHierarchyEvent.HierarchyEventType.REMOVED) {
             for (PathObject obj : changed) {
-                if (obj.isAnnotation()) onAnnotationRemoved(obj);
+                if (obj.isAnnotation()) onAnnotationRemoved(obj.getID(), obj.getROI() != null ? obj.getROI().getRoiName() : "Object");
             }
             if (!knownClassifiers.isEmpty()) checkTrainingIntegrity(changed);
         }
@@ -338,11 +387,157 @@ public class ActionLogger implements WorkflowListener {
                 .collect(Collectors.toList());
             lastSelectedAnnotations.clear();
             if (!deleted.isEmpty()) {
+                // QuPath 0.7 reports a confirmed deletion without the objects: the annotation's step goes as on REMOVED.
+                for (JsonObject j : deleted)
+                    onAnnotationRemoved(UUID.fromString(j.get("uuid").getAsString()), j.has("roi_type") ? j.get("roi_type").getAsString() : "Object");
                 pendingRemovedAnnotations.addAll(deleted);
                 scheduleAnnotationBatch();
             }
         }
     };
+
+    // ── Capture pause: a declared gap (CapturePauses, the session's capture_pauses) ──
+
+    /** A new session's pauses: empty, or one opening now when capture is paused. */
+    private CapturePauses freshPauses() {
+        boolean wasPaused = pauses.isPaused();
+        CapturePauses fresh = new CapturePauses();
+        if (wasPaused) fresh.pause(Instant.now());
+        return fresh;
+    }
+
+    public boolean isCapturePaused() { return pauses.isPaused(); }
+
+    /**
+     * Pauses capture (nothing done meanwhile is recorded; it is counted and the record declares
+     * the pause) or resumes it. FX thread.
+     */
+    public void setCapturePaused(boolean paused) {
+        if (paused == pauses.isPaused()) return;
+        history.dropOpen();
+        if (paused) {
+            pauses.pause(Instant.now());
+            ActivityLog.add("Capture paused — what is done now is not recorded; the record will say so.");
+            CaptureEvents.captured(CaptureEvents.PAUSE, "Capture paused", null);
+        } else {
+            int missed = pauses.missedInLast();
+            pauses.resume(Instant.now());
+            // What was made during the pause is the image's state now, not something to capture later.
+            if (currentImageData != null)
+                currentImageData.getHierarchy().getAnnotationObjects().forEach(o -> {
+                    if (!annotationStepIndex.containsKey(o.getID())) snapshotAnnotationIds.add(o.getID());
+                });
+            String text = "Capture resumed" + (missed == 0 ? "" : " · " + missed + (missed == 1 ? " action" : " actions") + " not captured");
+            ActivityLog.add(text);
+            CaptureEvents.captured(CaptureEvents.RESUME, text, null);
+        }
+        if (panel != null) panel.setRecordingActive(currentImageData != null && !pauses.isPaused());
+        notifyChanged();
+    }
+
+    /**
+     * A script run from the editor ended: its step, recorded when it started, gets its compute time.
+     * The views are told (CaptureEvents.DURATION).
+     */
+    public void scriptEnded(Instant since) {
+        Long ms = durationMs(since, Instant.now());
+        if (ms == null) return;
+        for (int i = capturedSteps.size() - 1; i >= 0; i--) {
+            JsonObject st = capturedSteps.get(i);
+            if (!st.has("command") || !st.get("command").getAsString().startsWith("Script: ")) continue;
+            if (st.has("duration_ms")) return; // already timed: not this run's
+            st.addProperty("duration_ms", ms);
+            JsonObject said = new JsonObject();
+            said.add("timestamp", st.get("timestamp"));
+            said.add("command", st.get("command"));
+            said.addProperty("duration_ms", ms);
+            CaptureEvents.captured(CaptureEvents.DURATION, st.get("command").getAsString(), said);
+            notifyChanged();
+            return;
+        }
+    }
+
+    // ── Undo / Redo: following QuPath's own undo stack (docs/architecture/undo-redo.md) ──
+
+    /** The bench's stand-in for QuPath's UndoRedoManager (tools/undo-repro); null: the running QuPath's. */
+    static void useUndoManager(Object manager) { undoManagerForTest = manager; }
+
+    private Object undoManager() {
+        Object m = undoManagerForTest;
+        if (m != null) return m;
+        return qupath != null ? qupath.getUndoRedoManager() : null;
+    }
+
+    /** The viewer showing the recorded image (QuPath keeps one undo stack per viewer); null when none shows it. */
+    private Object viewerOf(ImageData<BufferedImage> imageData) {
+        if (qupath == null) return null;
+        for (var v : qupath.getAllViewers()) if (v.getImageData() == imageData) return v;
+        return null;
+    }
+
+    /** Once per FX pulse, after QuPath's own listener took its snapshot or restored one. */
+    private void scheduleFollowUndo() {
+        if (qupath == null) return;
+        if (!undoFollowPending.compareAndSet(false, true)) return;
+        Platform.runLater(() -> { undoFollowPending.set(false); followUndo(true); });
+    }
+
+    /**
+     * Reads QuPath's undo line and tells what its Undo / Redo did to the captured actions.
+     * @param claim false at attach: what QuPath holds then is the image as found
+     */
+    private void followUndo(boolean claim) {
+        ImageData<BufferedImage> data = currentImageData;
+        if (data == null || !undoFollowed) return;
+        Object manager = undoManager(), viewer = viewerOf(data);
+        if (qupath != null && viewer == null) return; // no viewer shows the image: no stack of its own to follow
+        // Off the FX thread (a plugin's step captured) only the new snapshots are claimed; what an
+        // Undo did is decided on the FX thread, which also reads the records it marks.
+        boolean fx = qupath == null || Platform.isFxApplicationThread();
+        if (!fx) scheduleFollowUndo();
+        List<CaptureEvents.ActionChange> changes = history.follow(() -> {
+            UndoLine.Line l = UndoLine.read(manager, viewer);
+            // No stack while QuPath says it can undo: a read caught mid-change, not undo switched off.
+            if (l != null && l.position() < 0 && UndoLine.canUndo(manager)) return UndoLine.Line.UNSURE;
+            return l;
+        }, claim && !pauses.isPaused(), fx);
+        if (changes == null) {
+            undoFollowed = false;
+            if (qupath != null) ActivityLog.add("WARNING: QuPath's undo stack cannot be read - an Undo will not show in the record.");
+            return;
+        }
+        if (changes.isEmpty()) return;
+        this.changes.bump();
+        for (CaptureEvents.ActionChange c : changes) ActivityLog.add("Undo / Redo - action" + (c.actions().size() > 1 ? "s " : " ") + c.actions() + " " + c.change());
+        refreshManualAnnotationCount();
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
+        CaptureEvents.changed(changes);
+        notifyChanged();
+    }
+
+    /** The action a capture belongs to: the one under way, its snapshots up to now included. */
+    private long captureAction() {
+        followUndo(true);
+        Long into = captureInto;
+        long action = into != null ? history.capturedIn(into) : history.captured(pulseDrawing);
+        scheduleSeal();
+        return action;
+    }
+
+    /** Next pulse: what is captured until then (the two steps of setImageType) is the same action; a running script stays one. */
+    private void scheduleSeal() {
+        ActionHistory h = history;
+        if (qupath == null) { if (!scriptRunning) h.seal(); return; }
+        Platform.runLater(() -> { if (!scriptRunning) h.seal(); });
+    }
+
+    /** The pauses the session declares; empty when there was none. */
+    public com.google.gson.JsonArray getCapturePauses() { return pauses.toJson(); }
+
+    /** How many things done during this session's pauses the trace does not hold. */
+    public int getUncapturedCount() { return pauses.missedTotal(); }
+
+    public int getPauseCount() { return pauses.count(); }
 
     public void setPanel(QTracePanel p) { this.panel = p; }
 
@@ -365,11 +560,15 @@ public class ActionLogger implements WorkflowListener {
     public void attach(ImageData<BufferedImage> imageData) {
         detach();
         if (imageData == null) return;
+        // Each session declares its own pauses; one still on goes on into the new session.
+        pauses = freshPauses();
 
         currentImageData    = imageData;
         lastKnownStepCount  = imageData.getHistoryWorkflow().size();
         imageHash           = null;
         attachTime          = System.currentTimeMillis();
+        // A selection that predates the recording was not set by a recorded command.
+        selectionSetByScript = false;
 
         // Snapshot existing annotations — ADDED events for these UUIDs are always ignored.
         snapshotAnnotationIds.clear();
@@ -380,14 +579,20 @@ public class ActionLogger implements WorkflowListener {
         // MetaScriptGenerator has the complete picture from the beginning, not just
         // steps added after qTrace opened.
         List<WorkflowStep> existing = imageData.getHistoryWorkflow().getSteps();
+        history = new ActionHistory();
         for (int i = 0; i < existing.size(); i++) {
-            capturedSteps.add(serializeStep(existing.get(i), i, true));  // pre-tracking: prior contributor
+            JsonObject json = serializeStep(existing.get(i), i, true);   // pre-tracking: prior contributor
+            history.hold(history.standalone(), json);                    // done before: QuPath cannot undo it
+            capturedSteps.add(json);
         }
         preExistingStepCount = existing.size();
+        undoFollowed = true;
+        followUndo(false); // what QuPath's stack holds now is the image as found, no action's
 
         imageData.getHistoryWorkflow().addWorkflowListener(this);
         imageData.getHierarchy().addListener(hierarchyListener);
         selectionListener = (selected, deselected, allSelected) -> {
+            selectionSetByScript = false;
             lastSelectedDetections.clear();
             lastSelectedAnnotations.clear();
             if (allSelected != null)
@@ -420,10 +625,11 @@ public class ActionLogger implements WorkflowListener {
         }
 
         refreshManualAnnotationCount();
-        if (panel != null) panel.setRecordingActive(true);
-        if (panel != null) panel.updateStepCount(capturedSteps.size(), preExistingStepCount, manualAnnotationCount);
+        if (panel != null) panel.setRecordingActive(!pauses.isPaused());
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
         if (panel != null) panel.setRecordReady(!capturedSteps.isEmpty());
         ActivityLog.add("Recording started — " + serverName(imageData));
+        CaptureEvents.captured(CaptureEvents.IMAGE, serverName(imageData), null);
 
         computeHashAsync(imageData);
     }
@@ -469,6 +675,9 @@ public class ActionLogger implements WorkflowListener {
         lastKnownStepCount    = 0;
         manualAnnotationCount = 0;
         capturedSteps.clear();
+        history = new ActionHistory();
+        annotationActionOf.clear();
+        annotationAdded.clear();
         annotationStepIndex.clear();
         manualAnnotationLatestIndex.clear();
         annotationMoveDebouncePending.clear();
@@ -495,24 +704,53 @@ public class ActionLogger implements WorkflowListener {
         // A replay instruction is running: its workflow entries are reconciled first (exactly
         // one per OK instruction, none otherwise) and captured by endReplayStep().
         if (replayStepIndex != null) return;
-        captureNewSteps(workflow.getSteps(), null);
+        // QuPath replaces, rather than adds, a selection command repeated at once: no new step,
+        // but the selection is still the one it records.
+        if (workflow.getLastStep() instanceof ScriptableWorkflowStep last
+                && SelectionScope.setsSelection(last.getScript())) selectionSetByScript = true;
+        // A command run by hand: its start is not known to qTrace, so neither is its compute time.
+        captureNewSteps(workflow.getSteps(), null, null);
     }
 
-    private void captureNewSteps(List<WorkflowStep> steps, Integer replayedStep) {
+    /** The compute time of a step, from the start of what made it; null when its start is unknown. */
+    static Long durationMs(Instant since, Instant now) {
+        if (since == null || now == null || now.isBefore(since)) return null;
+        return now.toEpochMilli() - since.toEpochMilli();
+    }
+
+    /** @param since when what made these steps started (its compute time ends now); null: not known */
+    private void captureNewSteps(List<WorkflowStep> steps, Integer replayedStep, Instant since) {
         int newSize = steps.size();
         if (newSize <= lastKnownStepCount) return;
+        if (pauses.isPaused()) {
+            // Not in the trace: named and counted in the pause the record declares.
+            for (int i = lastKnownStepCount; i < newSize; i++) pauses.missedStep(steps.get(i).getName());
+            lastKnownStepCount = newSize;
+            notifyChanged(); // the draft keeps the pause's count
+            return;
+        }
 
         for (int i = lastKnownStepCount; i < newSize; i++) {
             WorkflowStep step = steps.get(i);
             JsonObject json   = serializeStep(step, i);
             if (replayedStep != null) json.addProperty("replayed_step", replayedStep);
+            scopeToSelection(json);
+            // The compute time goes to the last step of the batch: the one that took it.
+            Long duration = i == newSize - 1 ? durationMs(since, Instant.now()) : null;
+            if (duration != null) json.addProperty("duration_ms", duration);
+            String kind = CaptureEvents.kindOfStep(step.getName());
+            long action = captureAction();
+            if (!CaptureEvents.ANNOTATION.equals(kind)) history.command(action);
+            history.hold(action, json);
             capturedSteps.add(json);
+            changes.bump();
             ActivityLog.add("Step " + (i + 1) + " captured: " + step.getName());
+            CaptureEvents.captured(kind, step.getName(), json, action); // whole: a view may make a workflow of it
             if (step instanceof ScriptableWorkflowStep s) {
                 detectClassifierFromScript(s.getScript());
                 detectCellIntensityFromScript(s.getScript());
             }
-            retirePreviousManualAnnotationStep(json, capturedSteps.size() - 1);
+            retirePreviousManualAnnotationStep(json, capturedSteps.size() - 1, action);
         }
         lastKnownStepCount = newSize;
         // Detection correction batches are already guarded by !scriptRunning in hierarchyListener,
@@ -520,9 +758,61 @@ public class ActionLogger implements WorkflowListener {
 
         refreshManualAnnotationCount();
 
-        if (panel != null) panel.updateStepCount(capturedSteps.size(), preExistingStepCount, manualAnnotationCount);
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
         if (panel != null) panel.setRecordReady(!capturedSteps.isEmpty());
         notifyChanged();
+    }
+
+    /**
+     * A command QuPath ran on a selection made by hand (the pixel classifier's "Current
+     * selection"…) records nothing of it: its fragment first selects the same objects again, and
+     * the step names them ({@code selection}). See {@link SelectionScope}.
+     */
+    private void scopeToSelection(JsonObject json) {
+        if (!json.has("script_fragment") || json.get("script_fragment").isJsonNull()) return;
+        String script = json.get("script_fragment").getAsString();
+        if (SelectionScope.setsSelection(script)) { selectionSetByScript = true; return; }
+        if (SelectionScope.isScoped(script)) {
+            // A replayed instruction: it selects its objects itself, and the step names them again.
+            List<SelectionScope.Target> again = SelectionScope.targetsOf(script);
+            if (!again.isEmpty()) json.add("selection", SelectionScope.toJson(again));
+            return;
+        }
+        if (selectionSetByScript || !SelectionScope.dependsOnSelection(script)) return;
+        List<SelectionScope.Target> targets = selectionTargets(script);
+        if (targets.isEmpty()) return;
+        json.addProperty("script_fragment", SelectionScope.scoped(script, targets));
+        json.add("selection", SelectionScope.toJson(targets));
+    }
+
+    /** Above this much geometry (WKT characters), a selection is found again by its IDs only. */
+    private static final int SELECTION_WKT_MAX = 200_000;
+
+    /** The objects selected when {@code script} ran — the parents of what it selected, for SELECT_NEW. */
+    private List<SelectionScope.Target> selectionTargets(String script) {
+        if (currentImageData == null) return List.of();
+        Collection<PathObject> selected = currentImageData.getHierarchy().getSelectionModel().getSelectedObjects();
+        java.util.stream.Stream<PathObject> objs = selected.stream();
+        if (script.contains("\"SELECT_NEW\"")) objs = objs.map(PathObject::getParent).filter(java.util.Objects::nonNull);
+        List<PathObject> list = objs.filter(o -> !o.isRootObject()).distinct().toList();
+        List<String> wkts = new ArrayList<>();
+        long total = 0;
+        for (PathObject o : list) {
+            String w = o.hasROI() ? o.getROI().getGeometry().toText() : null;
+            wkts.add(w);
+            total += w == null ? 0 : w.length();
+        }
+        boolean byGeometry = total <= SELECTION_WKT_MAX;
+        List<SelectionScope.Target> out = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            PathObject o = list.get(i);
+            out.add(new SelectionScope.Target(o.getID().toString(),
+                o.hasROI() ? o.getROI().getRoiName() : null,
+                o.getName(),
+                o.getPathClass() == null ? null : o.getPathClass().toString(),
+                byGeometry ? wkts.get(i) : null));
+        }
+        return out;
     }
 
     // ── Serialization ────────────────────────────────────────────────────────
@@ -642,6 +932,7 @@ public class ActionLogger implements WorkflowListener {
      */
     private void scheduleAnnotationCapture(PathObject obj) {
         UUID uuid = obj.getID();
+        annotationActionOf.computeIfAbsent(uuid, k -> annotationEventAction());
         annotationMoveLastEventTime.put(uuid, System.currentTimeMillis());
         if (!annotationMoveDebouncePending.add(uuid)) return; // already debouncing this object
 
@@ -667,15 +958,41 @@ public class ActionLogger implements WorkflowListener {
         t.start();
     }
 
+    private void leaveDrawingOffFx() {
+        if (qupath != null && !Platform.isFxApplicationThread()) history.beyondDrawing();
+    }
+
+    /** The action of an annotation's first event in a debounce: a hand edit's own on the FX thread, the command's otherwise. */
+    private long annotationEventAction() {
+        if (qupath == null || !Platform.isFxApplicationThread()) return history.current();
+        long n = history.drawing();
+        pulseDrawing = n;
+        Platform.runLater(() -> { if (pulseDrawing == n) pulseDrawing = 0; });
+        return n;
+    }
+
     private void captureSettledAnnotation(PathObject obj) {
         UUID uuid = obj.getID();
-        if (annotationStepIndex.containsKey(uuid)) {
-            refreshAnnotationCapture(obj);
-        } else if (snapshotAnnotationIds.contains(uuid)) {
-            snapshotAnnotationIds.remove(uuid);
-            captureManualAnnotation(obj);
-        } else {
-            captureManualAnnotation(obj);
+        Long action = annotationActionOf.remove(uuid);
+        boolean added = annotationAdded.remove(uuid);
+        if (added && action != null && history.hasCommand(action) && !annotationStepIndex.containsKey(uuid)) {
+            // Added during an action a command's step was captured for (Expand annotations, Create
+            // objects…): the command's own result, replayed by it - not a drawing to replay again.
+            snapshotAnnotationIds.add(uuid);
+            return;
+        }
+        captureInto = action;
+        try {
+            if (annotationStepIndex.containsKey(uuid)) {
+                refreshAnnotationCapture(obj);
+            } else if (snapshotAnnotationIds.contains(uuid)) {
+                snapshotAnnotationIds.remove(uuid);
+                captureManualAnnotation(obj);
+            } else {
+                captureManualAnnotation(obj);
+            }
+        } finally {
+            captureInto = null;
         }
     }
 
@@ -735,18 +1052,21 @@ public class ActionLogger implements WorkflowListener {
 
     // ── Deletion ──────────────────────────────────────────────────────────────
 
-    private void onAnnotationRemoved(PathObject obj) {
-        UUID uuid = obj.getID();
+    private void onAnnotationRemoved(UUID uuid, String roiName) {
         annotationMoveDebouncePending.remove(uuid);
         annotationMoveLastEventTime.remove(uuid);
         if (snapshotAnnotationIds.contains(uuid)) return;
         Integer idx = annotationStepIndex.remove(uuid);
         if (idx == null) return;
         retireStep(idx);
-        String roiName = (obj.getROI() != null) ? obj.getROI().getRoiName() : "Object";
+        long action = history.beyondDrawing(); // a deletion is not part of a drawing still debouncing
+        history.supersede(action,
+            () -> { unretireStep(idx); annotationStepIndex.put(uuid, idx); refreshManualAnnotationCount(); },
+            () -> { retireStep(idx); annotationStepIndex.remove(uuid); refreshManualAnnotationCount(); });
         ActivityLog.add("Annotation deleted: " + roiName + " (removed from meta-script)");
+        CaptureEvents.captured(CaptureEvents.ANNOTATION, "Annotation deleted: " + roiName, null, action);
         refreshManualAnnotationCount();
-        if (panel != null) panel.updateStepCount(capturedSteps.size(), preExistingStepCount, manualAnnotationCount);
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
     }
 
     // ── Retire helper ─────────────────────────────────────────────────────────
@@ -756,6 +1076,17 @@ public class ActionLogger implements WorkflowListener {
         j.addProperty("deleted", true);
         if (j.has("script_fragment") && !j.get("script_fragment").isJsonNull()) {
             deletedFragments.add(j.get("script_fragment").getAsString());
+        }
+        notifyChanged();
+    }
+
+    /** The action that retired it was undone in QuPath: the step is in force again. */
+    private void unretireStep(int idx) {
+        if (idx < 0 || idx >= capturedSteps.size()) return;
+        JsonObject j = capturedSteps.get(idx);
+        j.remove("deleted");
+        if (j.has("script_fragment") && !j.get("script_fragment").isJsonNull()) {
+            deletedFragments.remove(j.get("script_fragment").getAsString());
         }
         notifyChanged();
     }
@@ -781,15 +1112,23 @@ public class ActionLogger implements WorkflowListener {
      * variable name (see {@code buildAnnotationFragment}) rather than the full UUID, since that's
      * all a fragment exposes without re-parsing its embedded GeoJSON.
      */
-    private void retirePreviousManualAnnotationStep(JsonObject json, int newIdx) {
+    private void retirePreviousManualAnnotationStep(JsonObject json, int newIdx, long action) {
         if (!json.has("script_fragment") || json.get("script_fragment").isJsonNull()) return;
         java.util.regex.Matcher m = OBJ_VAR_SUFFIX.matcher(json.get("script_fragment").getAsString());
         if (!m.find()) return;
-        Integer prevIdx = manualAnnotationLatestIndex.put(m.group(1), newIdx);
+        String suffix = m.group(1);
+        Integer prevIdx = manualAnnotationLatestIndex.put(suffix, newIdx);
         if (prevIdx == null) return;
         // Same object, new fragment: it stays out of the replay if its author took it out.
         ReplaySkip.copy(capturedSteps.get(prevIdx), json);
         retireStep(prevIdx);
+        // Undone in QuPath (the move, the edit): the object is back where the previous step put it.
+        int prev = prevIdx;
+        history.supersede(action,
+            () -> { unretireStep(prev); manualAnnotationLatestIndex.put(suffix, prev);
+                    annotationStepIndex.replaceAll((u, i) -> i == newIdx ? prev : i); },
+            () -> { retireStep(prev); manualAnnotationLatestIndex.put(suffix, newIdx);
+                    annotationStepIndex.replaceAll((u, i) -> i == prev ? newIdx : i); });
     }
 
     // ── Manual annotation counter ─────────────────────────────────────────────
@@ -797,7 +1136,9 @@ public class ActionLogger implements WorkflowListener {
     private void refreshManualAnnotationCount() {
         // Only count annotations drawn *after* qTrace attached — those in annotationStepIndex.
         // Pre-existing annotations (snapshotAnnotationIds) are never tracked here.
-        manualAnnotationCount = annotationStepIndex.size();
+        // Those whose step is in force: one QuPath's Undo took back is not in the record.
+        manualAnnotationCount = (int) annotationStepIndex.values().stream()
+            .filter(i -> i >= 0 && i < capturedSteps.size() && QTraceExporter.inForce(capturedSteps.get(i))).count();
     }
 
     // ── Getters (consumed by Phase 3) ────────────────────────────────────────
@@ -808,9 +1149,21 @@ public class ActionLogger implements WorkflowListener {
     public ImageData<BufferedImage> getCurrentImageData() { return currentImageData; }
     public int              getManualAnnotationCount()    { return manualAnnotationCount; }
     public boolean          hasSteps()                    { return !capturedSteps.isEmpty(); }
-    public boolean          hasNewSteps()                 { return capturedSteps.size() > preExistingStepCount; }
+    public boolean          hasNewSteps()                 { return getStepCount() > preExistingStepCount; }
+    /** The steps the panel counts and the stamp reminder compares: those QuPath's Undo has not taken back. */
+    public int              getStepCount()                { return QTraceExporter.countStepsNotUndone(capturedSteps); }
+    /** How many changes the capture went through, never going back: equal at two moments means nothing changed between. */
+    public long             getChangeCount()              { return changes.now(); }
     public QuPathGUI        getQuPath()                   { return qupath; }
-    public void             setScriptRunning(boolean b)   { scriptRunning = b; }
+    /** A script run from the editor is one action, whatever it writes: sealed when it ends. */
+    public void setScriptRunning(boolean b) {
+        if (b) history.seal();
+        scriptRunning = b;
+        if (!b) scheduleSeal();
+    }
+
+    /** False when QuPath's undo stack could not be read: the record then never says an action was undone. */
+    public boolean isUndoFollowed() { return undoFollowed; }
     public Set<UUID>        getSessionAnnotationIds()     { return Collections.unmodifiableSet(annotationStepIndex.keySet()); }
 
     // ── Replay recording (driven by the Compliance Player's ReplayRecorder) ─────
@@ -826,6 +1179,7 @@ public class ActionLogger implements WorkflowListener {
      */
     public void markReplayStart(JsonObject replayedFrom, boolean keepHistory) {
         this.replayedFrom = replayedFrom;
+        CaptureEvents.captured(CaptureEvents.REPLAY, CaptureEvents.replayText(replayedFrom), replayedFrom);
         if (keepHistory) return;
         for (JsonObject step : capturedSteps) step.addProperty("replay_excluded", true);
     }
@@ -850,9 +1204,19 @@ public class ActionLogger implements WorkflowListener {
      * Defers workflow capture while replay instruction {@code sourceIndex} runs; its objects
      * are also not captured as manual annotations (same guard as a running script).
      */
+    private String replayKind; // what the running replay instruction is, for CaptureEvents.started
+
     public void beginReplayStep(int sourceIndex) {
+        beginReplayStep(sourceIndex, null);
+    }
+
+    /** @param command the replayed instruction's title, so a view shows what is running; null for setup */
+    public void beginReplayStep(int sourceIndex, String command) {
+        history.seal(); // each replayed instruction is an action of its own
         scriptRunning   = true;
         replayStepIndex = sourceIndex;
+        replayKind      = CaptureEvents.kindOfStep(command);
+        CaptureEvents.started(replayKind, command != null ? command : "Preparing the replay");
     }
 
     /** Captures what the instruction left in the workflow, tagged {@code replayed_step}. */
@@ -860,11 +1224,14 @@ public class ActionLogger implements WorkflowListener {
         Integer idx = replayStepIndex;
         replayStepIndex = null;
         scriptRunning   = false;
+        Instant since = replayKind != null ? CaptureEvents.runningSince(replayKind) : null;
+        if (replayKind != null) CaptureEvents.finished(replayKind);
+        replayKind = null;
         if (currentImageData == null || idx == null) return;
         List<WorkflowStep> steps = currentImageData.getHistoryWorkflow().getSteps();
         // A failed instruction's partial entries were removed — never index past the end.
         if (lastKnownStepCount > steps.size()) lastKnownStepCount = steps.size();
-        captureNewSteps(steps, idx);
+        captureNewSteps(steps, idx, since);
     }
 
     public Set<String> getDeletedFragments() {
@@ -884,6 +1251,7 @@ public class ActionLogger implements WorkflowListener {
     private void scheduleDetectionBatch() {
         lastDetectionEventTime = System.currentTimeMillis();
         if (detectionBatchPending) return;
+        detectionBatchAction = history.beyondDrawing();
         detectionBatchPending = true;
         Thread t = new Thread(() -> {
             try {
@@ -912,17 +1280,18 @@ public class ActionLogger implements WorkflowListener {
 
         String type   = added.isEmpty() ? "deletion" : "split";
         String author = QTraceController.currentContributor();
+        long action   = detectionBatchAction;
 
         if (QTraceConfig.get().isPromptDetectionNote()) {
             showDetectionNoteDialog(type, removed.size(), added.size(),
-                note -> recordDetectionCorrection(type, removed, added, author, note));
+                note -> recordDetectionCorrection(type, removed, added, author, note, action));
         } else {
-            recordDetectionCorrection(type, removed, added, author, "");
+            recordDetectionCorrection(type, removed, added, author, "", action);
         }
     }
 
     private void recordDetectionCorrection(String type, List<JsonObject> removed,
-                                            List<JsonObject> added, String author, String note) {
+                                            List<JsonObject> added, String author, String note, long action) {
         JsonObject record = new JsonObject();
         record.addProperty("type",      type);
         record.addProperty("timestamp", Instant.now().toString());
@@ -941,7 +1310,10 @@ public class ActionLogger implements WorkflowListener {
             record.add("created", addedArr);
         }
 
+        history.hold(action, record);
+        changes.bump();
         manualDetectionCorrections.add(record);
+        scheduleSeal();
         notifyChanged();
         if (panel != null) panel.setRecordReady(true);
 
@@ -950,6 +1322,7 @@ public class ActionLogger implements WorkflowListener {
             : "Detection" + (removed.size() > 1 ? "s" : "") + " deleted: " + removed.size();
         if (note != null && !note.isBlank()) msg += " — " + note;
         ActivityLog.add(msg);
+        CaptureEvents.captured(CaptureEvents.CORRECTION, msg, CaptureEvents.scalars(record), action);
     }
 
     // ── Annotation correction tracking ──────────────────────────────────────
@@ -957,6 +1330,7 @@ public class ActionLogger implements WorkflowListener {
     private void scheduleAnnotationBatch() {
         lastAnnotationEventTime = System.currentTimeMillis();
         if (annotationBatchPending) return;
+        annotationBatchAction = history.beyondDrawing();
         annotationBatchPending = true;
         Thread t = new Thread(() -> {
             try {
@@ -980,17 +1354,18 @@ public class ActionLogger implements WorkflowListener {
         pendingRemovedAnnotations.clear();
 
         String author = QTraceController.currentContributor();
+        long action   = annotationBatchAction;
 
         if (QTraceConfig.get().isPromptDetectionNote()) {
             String heading = removed.size() + " annotation" + (removed.size() > 1 ? "s" : "") + " manually deleted";
             showCorrectionNoteDialog("qTrace — Annotation correction", heading,
-                note -> recordAnnotationCorrection(removed, author, note));
+                note -> recordAnnotationCorrection(removed, author, note, action));
         } else {
-            recordAnnotationCorrection(removed, author, "");
+            recordAnnotationCorrection(removed, author, "", action);
         }
     }
 
-    private void recordAnnotationCorrection(List<JsonObject> removed, String author, String note) {
+    private void recordAnnotationCorrection(List<JsonObject> removed, String author, String note, long action) {
         JsonObject record = new JsonObject();
         record.addProperty("type",      "deletion");
         record.addProperty("timestamp", Instant.now().toString());
@@ -1002,13 +1377,17 @@ public class ActionLogger implements WorkflowListener {
         removed.forEach(deletedArr::add);
         record.add("deleted", deletedArr);
 
+        history.hold(action, record);
+        changes.bump();
         manualAnnotationCorrections.add(record);
+        scheduleSeal();
         notifyChanged();
         if (panel != null) panel.setRecordReady(true);
 
         String msg = "Annotation" + (removed.size() > 1 ? "s" : "") + " deleted: " + removed.size();
         if (note != null && !note.isBlank()) msg += " — " + note;
         ActivityLog.add(msg);
+        CaptureEvents.captured(CaptureEvents.CORRECTION, msg, CaptureEvents.scalars(record), action);
     }
 
     private void showDetectionNoteDialog(String type, int nDeleted, int nAdded,
@@ -1113,8 +1492,12 @@ public class ActionLogger implements WorkflowListener {
      */
     public void resetCapture() {
         if (currentImageData == null) return;
+        pauses = freshPauses();
 
         capturedSteps.clear();
+        history.forget(); // an Undo after Reset changes nothing recorded
+        annotationActionOf.clear();
+        annotationAdded.clear();
         annotationStepIndex.clear();
         manualAnnotationLatestIndex.clear();
         annotationMoveDebouncePending.clear();
@@ -1135,6 +1518,8 @@ public class ActionLogger implements WorkflowListener {
         if (panel != null) panel.updateStepCount(0, 0, 0);
         if (panel != null) panel.setRecordReady(false);
         ActivityLog.add("— Reset — history cleared. Tracking from this point forward.");
+        CaptureEvents.forgetRecent();
+        CaptureEvents.captured(CaptureEvents.RESET, "Reset — tracking from this point forward", null);
         notifyChanged();
     }
 
@@ -1171,6 +1556,7 @@ public class ActionLogger implements WorkflowListener {
         s.manualAnnotationCount = manualAnnotationCount;
         s.importCounter         = importCounter;
         s.imageHash             = imageHash;
+        s.capturePauses         = pauses.isEmpty() ? null : pauses.toJson();
         return s;
     }
 
@@ -1181,6 +1567,7 @@ public class ActionLogger implements WorkflowListener {
      */
     public void restoreState(io.qtrace.draft.CaptureState s) {
         if (currentImageData == null) return;
+        pauses = CapturePauses.fromJson(s.capturePauses);
         capturedSteps.clear();
         capturedSteps.addAll(s.capturedSteps);
         annotationStepIndex.clear();
@@ -1217,6 +1604,11 @@ public class ActionLogger implements WorkflowListener {
         cellIntensityRecords.clear();
         cellIntensityRecords.putAll(s.cellIntensityRecords);
         replayedFrom          = s.replayedFrom;
+        // QuPath's undo stack did not survive the crash: what was undone can never be redone.
+        List<JsonObject> held = new ArrayList<>(capturedSteps);
+        held.addAll(manualDetectionCorrections);
+        held.addAll(manualAnnotationCorrections);
+        history.restore(held);
         // The restored image's workflow is the one the draft was taken with, so the step
         // cursor lines up; clamp in case the snapshot is older than the state.
         lastKnownStepCount    = Math.min(s.lastKnownStepCount, currentImageData.getHistoryWorkflow().size());
@@ -1225,7 +1617,7 @@ public class ActionLogger implements WorkflowListener {
         importCounter         = s.importCounter;
         if (imageHash == null && s.imageHash != null) imageHash = s.imageHash;
 
-        if (panel != null) panel.updateStepCount(capturedSteps.size(), preExistingStepCount, manualAnnotationCount);
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
         if (panel != null) panel.setRecordReady(!capturedSteps.isEmpty());
         ActivityLog.add("Capture restored from the live draft — " + capturedSteps.size() + " steps.");
     }
@@ -1262,6 +1654,7 @@ public class ActionLogger implements WorkflowListener {
      */
     public void recordFileImport(java.io.File file, int objectCount, ImportContext declared) {
         if (currentImageData == null || file == null) return;
+        if (pauses.isPaused()) { pauses.missedChange("file import", 1); return; }
         try {
             byte[] rawBytes = Files.readAllBytes(file.toPath());
             String sha256   = computeSha256Bytes(rawBytes);
@@ -1372,6 +1765,8 @@ public class ActionLogger implements WorkflowListener {
                 null, null, null);
             ActivityLog.add("[Alignment] AffineServer detected — moving: " + movingName);
             ActivityLog.add("[Alignment] Matrix: " + Arrays.toString(matrix));
+            CaptureEvents.captured(CaptureEvents.ALIGNMENT, "Alignment captured — moving: " + movingName,
+                CaptureEvents.matrix(matrix), history.standalone());
             if (panel != null) panel.setRecordReady(true);
             return;
         }
@@ -1562,10 +1957,12 @@ public class ActionLogger implements WorkflowListener {
                 colormap = measurementMapComboBox.getValue().getName();
             double min = measurementMapSliders.size() > 0 ? measurementMapSliders.get(0).getValue() : Double.NaN;
             double max = measurementMapSliders.size() > 1 ? measurementMapSliders.get(1).getValue() : Double.NaN;
+            if (pauses.isPaused()) { pauses.missedChange("measurement map", 1); return; }
             measurementMapRecords.add(new MeasurementMapRecord(measurement, colormap, min, max, Instant.now()));
             notifyChanged();
             ActivityLog.add("[MeasurementMap] " + reason + " — measurement: " + measurement
                 + ", colormap: " + colormap + ", range: [" + min + ", " + max + "]");
+            CaptureEvents.captured(CaptureEvents.DISPLAY, "Measurement map: " + measurement + " · " + colormap, null, history.standalone());
         } catch (Exception e) {
             ActivityLog.add("[MeasurementMap] WARNING: could not capture state — " + e.getMessage());
         }
@@ -1627,9 +2024,12 @@ public class ActionLogger implements WorkflowListener {
             }
             List<ClassListRecord> changes = ClassListRecord.diff(classListBaseline, now, Instant.now());
             classListBaseline = now;
+            if (pauses.isPaused()) { pauses.missedChange("class list", changes.size()); return; }
             for (ClassListRecord c : changes) {
                 classListRecords.add(c);
                 ActivityLog.add("[Classes] " + (ClassListRecord.ADD.equals(c.action) ? "Added — " : "Removed — ") + c.name);
+                CaptureEvents.captured(CaptureEvents.DISPLAY,
+                    (ClassListRecord.ADD.equals(c.action) ? "Class added: " : "Class removed: ") + c.name, null, history.standalone());
             }
         } catch (Exception e) {
             ActivityLog.add("[Classes] WARNING: could not read the class list — " + e.getMessage());
@@ -1706,10 +2106,13 @@ public class ActionLogger implements WorkflowListener {
                 ActivityLog.add("[DisplaySettings] " + reason + " — nothing changed, not recorded");
                 return;
             }
+            if (pauses.isPaused()) { pauses.missedChange("display settings", 1); return; }
             displaySettingsRecords.add(record);
             notifyChanged();
             ActivityLog.add("[DisplaySettings] " + reason + " — " + record.channels.size()
                 + " channel(s), gamma " + record.gamma);
+            CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + record.channels.size()
+                + " channel(s), gamma " + record.gamma, null, history.standalone());
         } catch (Exception e) {
             ActivityLog.add("[DisplaySettings] WARNING: could not capture state — " + e.getMessage());
         }
@@ -1806,6 +2209,7 @@ public class ActionLogger implements WorkflowListener {
     private void onWarpySaveClicked(String text) {
         double[] matrix = parseWarpyMatrixText(text);
         if (matrix == null) return;
+        if (pauses.isPaused()) { pauses.missedChange("alignment", 1); return; }
         if (currentAlignment != null
                 && "WarpyTextArea".equals(currentAlignment.captureSource)
                 && Arrays.equals(matrix, currentAlignment.matrix)) return;
@@ -1827,6 +2231,8 @@ public class ActionLogger implements WorkflowListener {
             "(reference image — see QuPath project)", "",
             null, null, null);
         ActivityLog.add("[Alignment/Warpy] Matrix captured — moving: " + movingName);
+        CaptureEvents.captured(CaptureEvents.ALIGNMENT, "Warpy alignment captured — moving: " + movingName,
+            CaptureEvents.matrix(matrix), history.standalone());
         if (panel != null) panel.setRecordReady(true);
     }
 
@@ -1918,6 +2324,7 @@ public class ActionLogger implements WorkflowListener {
 
     /** Invoked on FX thread when a transform_TARGET_SOURCE.json file is written by Warpy. */
     private void onWarpyTransformFile(Path transformFile) {
+        if (pauses.isPaused()) { pauses.missedChange("alignment", 1); return; }
         try {
             String fname = transformFile.getFileName().toString();
             java.util.regex.Matcher mat = java.util.regex.Pattern
@@ -1971,6 +2378,8 @@ public class ActionLogger implements WorkflowListener {
                 fname, sourceId, targetId);
             ActivityLog.add("[Alignment/Warpy] File: " + fname);
             ActivityLog.add("  Source: " + sourceName + "  →  Target: " + targetName);
+            CaptureEvents.captured(CaptureEvents.ALIGNMENT, "Warpy alignment: " + sourceName + " → " + targetName,
+                CaptureEvents.matrix(matrix), history.standalone());
             if (panel != null) panel.setRecordReady(true);
         } catch (Exception e) {
             ActivityLog.add("[Warpy file parse error] " + e.getMessage());
@@ -2131,6 +2540,8 @@ public class ActionLogger implements WorkflowListener {
             notifyChanged();
 
             ActivityLog.add("[Pixel classifier loaded] " + name);
+            CaptureEvents.captured(CaptureEvents.CLASSIFIER, "Pixel classifier loaded: " + name,
+                CaptureEvents.classifier(name, sha256), history.standalone());
             ActivityLog.add("  type   : " + meta.type() + " / " + meta.outputType());
             ActivityLog.add("  sha256 : " + sha256.substring(0, 16) + "...");
 
@@ -2267,6 +2678,7 @@ public class ActionLogger implements WorkflowListener {
         long now = System.currentTimeMillis();
         Long lastSeen = objClassifierWarnedAt.get(name);
         if (lastSeen != null && now - lastSeen < 3000) return;
+        if (pauses.isPaused()) { pauses.missedChange("object classifier", 1); return; }
         objClassifierWarnedAt.put(name, now);
 
         boolean nameValid = CLASSIFIER_NAME_PATTERN.matcher(name).matches();
@@ -2283,6 +2695,7 @@ public class ActionLogger implements WorkflowListener {
         notifyChanged();
         ActivityLog.add("[Object classifier saved] " + name
             + (nameValid ? "" : "  ⚠ name does not match naming policy"));
+        CaptureEvents.captured(CaptureEvents.CLASSIFIER, "Object classifier saved: " + name, rec, history.standalone());
 
         if (!nameValid) {
             ActivityLog.add("  Expected : YYYYMMDD-SGI-ClassType-[...]");
@@ -2305,6 +2718,7 @@ public class ActionLogger implements WorkflowListener {
     private void onClassifierSaved(Path classifierFile) {
         if (currentImageData == null) return;
         if (System.currentTimeMillis() - attachTime < 2000) return; // anti-rebond
+        if (pauses.isPaused()) { pauses.missedChange("pixel classifier", 1); return; }
 
         try {
             String name    = classifierFile.getFileName().toString().replaceAll("\\.json$", "");
@@ -2345,6 +2759,8 @@ public class ActionLogger implements WorkflowListener {
 
             // ── Log ─────────────────────────────────────────────────────────
             ActivityLog.add("[Pixel classifier saved] " + name);
+            CaptureEvents.captured(CaptureEvents.CLASSIFIER, "Pixel classifier saved: " + name,
+                CaptureEvents.classifier(name, sha256), history.standalone());
             ActivityLog.add("  user      : " + user);
             ActivityLog.add("  image SHA : " + (imageHash != null ? imageHash.substring(0,16) + "..." : "(pending)"));
             ActivityLog.add("  type      : " + meta.type() + " / " + meta.outputType());

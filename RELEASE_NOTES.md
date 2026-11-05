@@ -1,3 +1,37 @@
+## What's new in v1.2.15
+
+### Fixed - A command run on your selection replays on the same objects
+Run the pixel classifier on **Current selection** (the rectangle you just drew), a cell detection inside the annotation you clicked, InstanSeg on a selected region: QuPath does not record that selection, so the replay used to run the command on the whole image. qTrace now keeps the selected objects with the instruction, and the replay selects them again first (by their ID, or by their shape). If one of them is missing on the target image, the instruction stops with a clear message instead of running on other objects.
+
+### Fixed - The record follows QuPath's Undo / Redo
+What you undo with `Ctrl+Z` (or **Edit › Undo**) leaves the replay script and the record's steps, and comes back on Redo; the step counter and the "already stamped" reminder ignore undone steps. The first Undo after a cell detection no longer marks the detection as failed, and an annotation deleted with confirmation leaves the script.
+
+### New - The Logbook shows replays and selections
+A replay from the Player opens with a line naming what it replays, and every instruction it runs is marked **↻ replayed**. A command run on a selection says so: "Pixel classifier create annotations · on the selected Rectangle". Undone actions show **↶ Canceled**, and come back on Redo.
+
+## What's new in v1.2.14
+
+### New - Choose the mini-panel's buttons
+A small blue gear at the top right of the full panel turns it into a choice: click a tool to add it to the mini-panel (green) or take it out, drag the blocks of the column to order them. **Done** keeps the choice for this computer, **Default** goes back to qTrace's own mini-panel.
+
+### New - Pause the capture, declared in the record
+A click on the mini-panel's red recording dot pauses qTrace's capture; a click on its two grey bars resumes it. Nothing done meanwhile goes into the trace, but the session declares each pause (`capture_pauses`: when, and what was left out), and the stamp tells the validator before stamping (**Capture was paused** · **Stamp anyway**). A double-click still closes the project.
+
+### New - Compute time of each step
+A step of a replayed trace and a script run from the editor keep how long they ran (`duration_ms` in the .qtrace).
+
+### New - Player: one Open menu
+**📂 Open** in the mini-player and the Player window opens the trace of the image on screen first, then the last 5 things you opened (traces, qtrace.ca records, shared links, workflows).
+
+### Fixed - The Settings gear is visible on Linux
+The ⚙ character is missing from many Linux fonts and left an empty button; the gear is now drawn, in the panel and the mini-panel. **Recover unsaved work** takes the qTrace look, and its **Restore** button is readable.
+
+### Fixed - An image no longer shows a duplicate's record
+In a project with "Slide" and "Slide (1)", the Dashboard and the Cohort map showed the record of one for the other. Each image now takes the record that bears exactly its name.
+
+### Fixed - Sign in from QuPath on Windows
+**Sign in** and **Open the page again** in Getting started opened a File Explorer window on some Windows computers instead of qtrace.ca: web links now open in the default browser. A new **Sign in** replaces the code shown before, and Getting started says where to type the code when the page opened in another browser (qtrace.ca/device).
+
 ## What's new in v1.2.13
 
 ### Fixed - Windows: Open Project Folder opens Explorer

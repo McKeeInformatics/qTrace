@@ -102,6 +102,11 @@ public class QTraceExporter {
 
     // ── Public API ────────────────────────────────────────────────────────────
 
+    /** The .qtrace of the image named {@code imageName} in {@code dir}: what {@link #export} writes, what readers open. */
+    public static Path fileFor(Path dir, String imageName) {
+        return dir.resolve(imageName.replaceAll("[^a-zA-Z0-9._-]", "_") + ".qtrace");
+    }
+
     /**
      * Appends a session to the existing .qtrace, or creates it if absent.
      * @return absolute path of the .qtrace file
@@ -112,8 +117,7 @@ public class QTraceExporter {
 
         String imageName = imageData.getServer().getMetadata().getName();
         Files.createDirectories(outputDir);
-        String base    = imageName.replaceAll("[^a-zA-Z0-9._-]", "_");
-        Path   outFile = outputDir.resolve(base + ".qtrace");
+        Path   outFile = fileFor(outputDir, imageName);
 
         // The commit this .qtrace was last recorded in: each session points back at the history
         // it extends (a commit can't carry its own hash).
@@ -347,13 +351,19 @@ public class QTraceExporter {
         List<JsonObject> sessionSteps = selectSessionSteps(logger.getCapturedSteps());
         // A stamp answers for the image's whole history, not only for this session.
         if (stamp != null) sessionSteps = withEarlierWork(existingRoot, sessionSteps, logger.getCapturedSteps());
-        for (JsonObject captured : sessionSteps) stepsArr.add(captured);
+        for (JsonObject captured : sessionSteps) stepsArr.add(captured.deepCopy()); // the capture's own objects change on an Undo
         session.addProperty("steps_raw",         rawSteps.size());
         session.addProperty("steps_captured",     stepsArr.size());
         session.addProperty("manual_annotations", logger.getManualAnnotationCount());
         session.add("steps", stepsArr);
+        // Done, then undone in QuPath: kept apart, so no reader of steps[] replays it (undo-redo.md).
+        JsonArray undoneArr = undoneSteps(logger.getCapturedSteps());
+        if (undoneArr.size() > 0) session.add("undone_steps", undoneArr);
+        if (!logger.isUndoFollowed()) session.addProperty("undo_tracking", "unavailable");
         // This session came from replaying another .qtrace — keep the link to its source.
         if (logger.getReplayedFrom() != null) session.add("replayed_from", logger.getReplayedFrom().deepCopy());
+        // A declared gap: when capture was paused and what the trace does not hold because of it.
+        if (logger.getPauseCount() > 0) session.add("capture_pauses", logger.getCapturePauses());
 
         // Contributions: categorized summary of this commit's actions, attributed to its
         // single author. Pre-tracking steps (prior contributor's inherited state) excluded.
@@ -442,14 +452,40 @@ public class QTraceExporter {
     }
 
     /**
-     * The captured steps that belong in a session's {@code steps[]} — deleted ones dropped, and
-     * those a replay left out ({@code replay_excluded}, see ActionLogger#markReplayStart).
+     * The captured steps that belong in a session's {@code steps[]} - those in force: deleted ones
+     * dropped, those QuPath's Undo took back ({@code undo}, see ActionHistory), and those a replay
+     * left out ({@code replay_excluded}, see ActionLogger#markReplayStart).
      */
     public static List<JsonObject> selectSessionSteps(List<JsonObject> captured) {
         List<JsonObject> out = new ArrayList<>();
         for (JsonObject step : captured) {
-            if (flag(step, "deleted") || flag(step, "replay_excluded")) continue;
+            if (!inForce(step) || flag(step, "replay_excluded")) continue;
             out.add(step);
+        }
+        return out;
+    }
+
+    /** Neither retired ({@code deleted}) nor undone in QuPath ({@code undo}): what the hierarchy holds. */
+    public static boolean inForce(JsonObject step) {
+        return !flag(step, "deleted") && !step.has("undo");
+    }
+
+    /** How many steps QuPath's Undo has not taken back ({@code undo} marks the others): what the panel counts. */
+    public static int countStepsNotUndone(List<JsonObject> steps) {
+        int n = 0; // by index: called from the FX thread while a plugin thread may append
+        for (int i = 0; i < steps.size(); i++) if (!steps.get(i).has("undo")) n++;
+        return n;
+    }
+
+    /**
+     * The session's {@code undone_steps[]}: what was done, then undone in QuPath (undone, or
+     * abandoned once a new change ended the Redo), each with its {@code undo}. Provenance only -
+     * readers of {@code steps[]} never see these, nothing replays them.
+     */
+    public static JsonArray undoneSteps(List<JsonObject> captured) {
+        JsonArray out = new JsonArray();
+        for (JsonObject step : captured) {
+            if (step.has("undo") && !flag(step, "replay_excluded")) out.add(step.deepCopy());
         }
         return out;
     }
@@ -473,11 +509,12 @@ public class QTraceExporter {
      *
      * Only what each session did itself is carried (not what it inherited from QuPath's
      * history), and nothing the capture already holds ({@code captured}: all of it, deleted
-     * steps included).
+     * steps included, those QuPath's Undo took back excluded).
      */
     public static List<JsonObject> withEarlierWork(JsonObject root, List<JsonObject> live, List<JsonObject> captured) {
         java.util.Set<String> held = new java.util.HashSet<>();
-        for (JsonObject step : captured) held.add(stepKey(step));
+        // Not what QuPath's Undo took back: that is not the image's, the earlier session's work still is.
+        for (JsonObject step : captured) if (!step.has("undo")) held.add(stepKey(step));
 
         LinkedHashMap<String, JsonObject> carried = new LinkedHashMap<>();
         List<JsonObject> sessions = ReplaySkip.sessions(root);

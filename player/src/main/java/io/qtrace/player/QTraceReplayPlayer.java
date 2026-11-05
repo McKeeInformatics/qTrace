@@ -118,6 +118,7 @@ class QTraceReplayPlayer {
     // replayed, or the whole history ("All") — see RecordSessions.
     private boolean sessionStrip;
     private List<Integer> sessionInstructionCounts = List.of();
+    private List<RecordSessions.Node> sessionNodes = List.of();
 
     // ── Instructions columns — resizable by dragging the header separators; both the header
     // and every row's labels are bound to the same width property so they never drift apart ──
@@ -126,8 +127,14 @@ class QTraceReplayPlayer {
     private final javafx.beans.property.DoubleProperty stepColWidth   = new javafx.beans.property.SimpleDoubleProperty(55);
     private final javafx.beans.property.DoubleProperty statusColWidth = new javafx.beans.property.SimpleDoubleProperty(150);
     private final javafx.beans.property.DoubleProperty timerColWidth  = new javafx.beans.property.SimpleDoubleProperty(60);
-    private Button playBtn, nextBtn, stampBtn, openLogsBtn;
+    private Button playBtn, stampBtn, openLogsBtn;
     private TextArea logArea;
+    // The Activity log starts folded (header and status line only): the instructions get the
+    // room when the Player opens; ▶ (or the mini-player's ▶│) unfolds it, its header folds it again.
+    private boolean consoleExpanded = false;
+    private Label consoleChevron;
+    private VBox bottomPane;
+    private static final double CONSOLE_EXPANDED_MIN_HEIGHT = 180;
     private SplitPane splitPane;
 
     // ── Milestone info — macro-level progress, distinct from Console's per-step detail ──────
@@ -246,18 +253,21 @@ class QTraceReplayPlayer {
         stage.setHeight(820); // same default height as QTraceDashboard
 
         // ── Input row ────────────────────────────────────────────────────────
-        // Text fallback, not emoji-only: on some Linux/JavaFX setups the "📂" glyph doesn't
-        // exist in the resolved system font and silently renders nothing — an emoji-only
-        // button then looks like an empty, invisible button instead of failing loudly.
-        Button browseBtn = new Button("📂 Browse");
+        // 📂 Open: the open image's trace, a local file, the module sources, the recents —
+        // the same menu as the mini-player's (PlayerOpenMenu), the field below takes an ID or link.
+        // Text after the emoji: on some Linux/JavaFX setups the "📂" glyph doesn't exist in the
+        // resolved system font and silently renders nothing — the label still reads "Open".
+        MenuButton browseBtn = new MenuButton("📂 Open");
         browseBtn.setId("browse-button"); // looked up by the screenshot harness — see PlayerScreenshotHarness
         browseBtn.setFont(Font.font("System", 12));
         Theme.text(browseBtn, TEXT_SUB);
         browseBtn.setStyle(
             "-fx-background-color: " + SURFACE + "; -fx-border-color: " + BORDER + ";"
-          + "-fx-border-radius: 4; -fx-background-radius: 4; -fx-cursor: hand; -fx-padding: 5 9 5 9;");
-        Tooltip.install(browseBtn, new Tooltip("Open a local .qtrace file"));
-        browseBtn.setOnAction(e -> browseLocalFile());
+          + "-fx-text-base-color: " + TEXT_SUB + "; -fx-mark-color: " + TEXT_SUB + ";"
+          + "-fx-border-radius: 4; -fx-background-radius: 4; -fx-cursor: hand; -fx-padding: 2 4 2 4;");
+        Tooltip.install(browseBtn, new Tooltip("Open a trace or a workflow"));
+        PlayerOpenMenu.attach(browseBtn, () -> openMenuState(false), openMenuActions(null));
+        QTraceMiniPlayerBar.darkPopup(browseBtn);
 
         inputField = new TextField();
         inputField.setPromptText("Local .qtrace path, qtc_… ID, or share link");
@@ -286,15 +296,6 @@ class QTraceReplayPlayer {
         toMiniBtn.setManaged(keepAliveOnClose);
 
         HBox inputRow = new HBox(8, browseBtn);
-        // One button per module source (e.g. "Training…"), right after Browse.
-        for (io.qtrace.PlayerSource source : moduleSources()) {
-            Button sourceBtn = new Button(source.label());
-            sourceBtn.setFont(browseBtn.getFont());
-            Theme.text(sourceBtn, TEXT_SUB);
-            sourceBtn.setStyle(browseBtn.getStyle());
-            sourceBtn.setOnAction(e -> chooseFromSource(source));
-            inputRow.getChildren().add(sourceBtn);
-        }
         inputRow.getChildren().addAll(inputField, openBtn, toMiniBtn);
         inputRow.setAlignment(Pos.CENTER_LEFT);
 
@@ -321,12 +322,13 @@ class QTraceReplayPlayer {
         StackPane playlistSection = buildPlaylistSection();
 
         // ── Transport — sits below Instructions, above Console ─────────────
+        // ▶ alone, on the left edge like the section titles: no ▶│ step-by-step here for now, it
+        // does not work from this window (the mini-player keeps its own).
         playBtn  = transportButton("▶", e -> togglePlay());
-        nextBtn  = transportButton("▶│", e -> stepForward());
 
-        HBox transportGroup = new HBox(6, playBtn, nextBtn);
+        HBox transportGroup = new HBox(6, playBtn);
         transportGroup.setId("transport-group"); // looked up by the screenshot harness — see PlayerScreenshotHarness
-        transportGroup.setAlignment(Pos.CENTER);
+        transportGroup.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(transportGroup, Priority.ALWAYS);
 
         stampBtn = new Button("🏅 Stamp");
@@ -350,14 +352,22 @@ class QTraceReplayPlayer {
         exportCodeBtn.setOnAction(e -> exportCode());
 
         HBox transportRow = new HBox(8, transportGroup, exportCodeBtn, stampHolder);
-        transportRow.setAlignment(Pos.CENTER);
+        transportRow.setAlignment(Pos.CENTER_LEFT);
         transportRow.setPadding(new Insets(8, 0, 0, 0));
         setTransportEnabled(false);
 
         // ── Console — draggable split so it can be enlarged, same idea as the
         // dashboard panel's own resize grip, just scoped to this one region instead of the
         // whole window. ──────────────────────────────────────────────────────────────────
-        Label logHeader = headerLabel("Activity log", -1);
+        consoleChevron = new Label("▾");
+        Theme.text(consoleChevron, MUTED);
+        consoleChevron.setFont(Font.font("System", 10));
+        HBox logHeader = new HBox(6, consoleChevron, headerLabel("Activity log", -1));
+        logHeader.setId("console-header"); // looked up by the screenshot harness: PlayerScreenshotHarness
+        logHeader.setAlignment(Pos.CENTER_LEFT);
+        logHeader.setCursor(javafx.scene.Cursor.HAND);
+        Tooltip.install(logHeader, new Tooltip("Show or hide the activity log: it opens by itself when a replay starts"));
+        logHeader.setOnMouseClicked(e -> setConsoleExpanded(!consoleExpanded));
 
         logArea = new TextArea();
         logArea.setId("activity-log"); // looked up by the screenshot harness — see PlayerScreenshotHarness
@@ -408,8 +418,9 @@ class QTraceReplayPlayer {
         // Below Instructions: transport bar, then the resizable console — the console grows
         // to fill whatever vertical space the window has, instead of leaving a blank strip
         // under it when the window is taller than the content.
-        VBox bottomPane = new VBox(transportRow, logSection);
+        bottomPane = new VBox(transportRow, logSection);
         VBox.setVgrow(bottomPane, Priority.ALWAYS);
+        applyConsoleExpanded();
 
         // Target's header is a splitPane item too (always present, height-capped to its own
         // content — see buildTargetImagesPanel), not a fixed VBox sibling before splitPane.
@@ -526,9 +537,6 @@ class QTraceReplayPlayer {
         return sb.toString();
     }
 
-    /** Opens the file chooser — the mini-player's "Local file…" entry. */
-    void browseFromMiniPlayer() { browseLocalFile(); }
-
     /**
      * Sources offered by the modules this licence includes (e.g. the training catalogue), for the
      * Open entries of the Player and of the mini-player. Empty on a Core without PlayerSources.
@@ -538,6 +546,61 @@ class QTraceReplayPlayer {
             return io.qtrace.PlayerSources.entitled();
         } catch (LinkageError e) {
             return List.of();
+        }
+    }
+
+    // The sources 📂 Open last listed: an entry's index points into this list.
+    private List<io.qtrace.PlayerSource> menuSources = List.of();
+
+    /** 📂 Open as it is now: the open image and its trace, the module sources, the recents. */
+    PlayerOpenMenu.State openMenuState(boolean withIdEntry) {
+        String image = null;
+        try {
+            ImageData<BufferedImage> data = qupath.getImageData();
+            if (data != null) image = data.getServer().getMetadata().getName();
+        } catch (RuntimeException ignored) {}
+        menuSources = moduleSources();
+        return new PlayerOpenMenu.State(image, image != null ? openImageRecord() : null,
+            menuSources.stream().map(io.qtrace.PlayerSource::label).toList(),
+            PlayerRecents.read(PlayerRecents.FILE), PlayerRecents::available, withIdEntry,
+            System.currentTimeMillis());
+    }
+
+    /** What 📂 Open's entries do; {@code idOrLink} is the mini-player's popup (the window has its field). */
+    PlayerOpenMenu.Actions openMenuActions(Runnable idOrLink) {
+        return new PlayerOpenMenu.Actions() {
+            @Override public void open(String source) { openFromMiniPlayer(source); }
+            @Override public void browse() { browseLocalFile(); }
+            @Override public void idOrLink() { if (idOrLink != null) idOrLink.run(); }
+            @Override public void chooseSource(int index) {
+                if (index >= 0 && index < menuSources.size()) chooseFromSource(menuSources.get(index));
+            }
+            @Override public void clearRecents() {
+                try { PlayerRecents.write(PlayerRecents.FILE, List.of()); }
+                catch (Exception e) { System.err.println("[qTrace] player recents not cleared: " + e.getMessage()); }
+            }
+        };
+    }
+
+    /** The open image's .qtrace (Core), or null. Null on a Core published before it existed. */
+    private static java.io.File openImageRecord() {
+        try {
+            return QTraceController.openImageRecord();
+        } catch (LinkageError e) {
+            return null;
+        }
+    }
+
+    /** Puts what just loaded first in 📂 Open › Recent. Off the FX thread; never fails a load. */
+    private static void rememberRecent(String source, String json) {
+        try {
+            boolean workflow = WorkflowSource.isWorkflow(json);
+            PlayerRecents.Entry entry = new PlayerRecents.Entry(source, PlayerRecents.kindOf(source, workflow),
+                PlayerRecents.titleOf(source, json), System.currentTimeMillis());
+            PlayerRecents.write(PlayerRecents.FILE,
+                PlayerRecents.remember(PlayerRecents.read(PlayerRecents.FILE), entry));
+        } catch (Exception e) {
+            System.err.println("[qTrace] player recents not written: " + e.getMessage());
         }
     }
 
@@ -691,6 +754,7 @@ class QTraceReplayPlayer {
                 List<String> packets = workflow ? WorkflowSource.packetTitles(qtraceJson)
                     : RecordSessions.titles(qtraceJson, certIdx);
                 List<Integer> sessionCounts = workflow ? List.of() : RecordSessions.instructionCounts(qtraceJson);
+                List<RecordSessions.Node> nodes = workflow ? List.of() : RecordSessions.nodes(qtraceJson, certIdx);
                 // A workflow opens with all its packets chosen — or the one a training step names.
                 // A certificate opens on the session it covers; a local .qtrace on its whole history.
                 List<Integer> chosen = new ArrayList<>();
@@ -705,6 +769,8 @@ class QTraceReplayPlayer {
                 List<ReplayStep> measurementMapSteps = workflow ? List.of()
                     : QTraceReplayEngine.extractMeasurementMapSteps(qtraceJson, scope);
                 String preamble = QTraceReplayEngine.buildPreambleScript(qtraceJson, classifierDir, scope);
+
+                rememberRecent(source, qtraceJson);
 
                 java.nio.file.Path finalClassifierDir = newClassifierDir;
                 QTraceReplayEngine.DownloadResult finalClassifierResult = classifierResult;
@@ -721,6 +787,7 @@ class QTraceReplayPlayer {
                     this.workflowLoaded = workflow;
                     this.sessionStrip = !workflow && !packets.isEmpty();
                     this.sessionInstructionCounts = sessionCounts;
+                    this.sessionNodes = nodes;
                     packetTitles = packets;
                     selectedPackets.clear();
                     selectedPackets.addAll(chosen);
@@ -941,52 +1008,128 @@ class QTraceReplayPlayer {
             : "Replay the whole history of this image: every session, each instruction once"));
         all.setOnAction(e -> selectAllPackets());
         all.disableProperty().bind(runningProperty);
+        // Level with the circles, under the author's badge.
+        HBox.setMargin(all, new Insets(37, 10, 0, 0));
         packetStrip.getChildren().add(all);
 
         for (int i = 0; i < packetTitles.size(); i++) {
             int packet = i;
             boolean chosen = selectedPackets.contains(packet);
             PacketState state = chosen ? packetState(packet) : PacketState.PENDING;
-            String fill = !chosen ? "transparent" : switch (state) {
-                case DONE -> GREEN;
-                case FAILED -> RED;
-                default -> PACKET;
-            };
-            Label number = new Label(state == PacketState.DONE ? "✓" : "#" + (packet + 1));
-            number.setStyle("-fx-text-fill: " + (chosen ? BG : MUTED) + "; -fx-font-weight: bold; -fx-font-size: 12;");
-            javafx.scene.layout.StackPane circle = new javafx.scene.layout.StackPane(number);
-            circle.setMinSize(34, 34);
-            circle.setMaxSize(34, 34);
-            circle.setStyle("-fx-background-color: " + fill + "; -fx-background-radius: 17; -fx-border-radius: 17;"
-                + "-fx-border-width: " + (state == PacketState.CURRENT ? 3 : 2) + ";"
-                + "-fx-border-color: " + (state == PacketState.CURRENT ? BLUE : chosen ? fill : MUTED) + ";"
-                + (chosen ? "" : "-fx-border-style: dashed;"));
-            String title = packetTitles.get(packet).isBlank() ? (workflowLoaded ? "Packet " : "Session ") + (packet + 1) : packetTitles.get(packet);
-            Label name = new Label(title.length() > 22 ? title.substring(0, 21) + "…" : title);
-            name.setStyle("-fx-text-fill: " + (chosen ? TEXT : MUTED) + "; -fx-font-size: 10; -fx-font-weight: bold;");
+            RecordSessions.Node session = !workflowLoaded && packet < sessionNodes.size() ? sessionNodes.get(packet) : null;
+            String title = session != null ? session.title()
+                : packetTitles.get(packet).isBlank() ? "Packet " + (packet + 1) : packetTitles.get(packet);
             long count = workflowLoaded ? rows.stream().filter(r -> r.packet == packet).count()
                 : packet < sessionInstructionCounts.size() ? sessionInstructionCounts.get(packet) : 0;
-            Label sub = new Label(!chosen ? "not played" : state == PacketState.CURRENT ? "playing…" : count + (count == 1 ? " instruction" : " instructions"));
-            sub.setStyle("-fx-text-fill: " + (state == PacketState.CURRENT ? BLUE : MUTED) + "; -fx-font-size: 9;");
-            VBox node = new VBox(2, circle, name, sub);
-            node.setAlignment(Pos.CENTER);
-            node.setMinWidth(120);
+            VBox node = sessionNode(packet, session, title, count, state);
+            node.setOpacity(chosen ? 1 : 0.4);
             node.setCursor(javafx.scene.Cursor.HAND);
+            String instructions = count + (count == 1 ? " instruction" : " instructions");
             Tooltip.install(node, new Tooltip(workflowLoaded
-                ? title + "\nClick: this packet only · Ctrl+click: add or take out · Shift+click: up to here"
-                : title + (packet == certifiedSession ? "\nThe session this certificate covers" : "")
+                ? title + "\n" + instructions + "\nClick: this packet only · Ctrl+click: add or take out · Shift+click: up to here"
+                : title + "\n" + packetTitles.get(packet) + " · " + instructions
+                    + (packet == certifiedSession ? "\nThe session this certificate covers" : "")
+                    + (chosen ? "" : "\nNot played")
                     + "\nClick: replay this session only · All: the whole history of the image"));
             node.setOnMouseClicked(e -> clickPacket(packet, e.isShortcutDown(), e.isShiftDown()));
-            if (packet > 0) {
-                Region line = new Region();
-                line.setMinSize(24, 2);
-                line.setMaxSize(24, 2);
-                line.setStyle("-fx-background-color: " + BORDER + ";");
-                HBox.setMargin(line, new Insets(16, 0, 0, 0));
-                packetStrip.getChildren().add(line);
-            }
             packetStrip.getChildren().add(node);
         }
+    }
+
+    /**
+     * One node of the strip, laid out like the record page's Version graph (web CommitGraph):
+     * the author's initials above, the numbered circle on the line, then the title,
+     * who validated it and the day. A workflow's packet has no author nor stamp: it says how
+     * many instructions it holds. The ring around the circle is where the run is.
+     */
+    private VBox sessionNode(int packet, RecordSessions.Node session, String title, long count, PacketState state) {
+        boolean first = packet == 0, last = packet == packetTitles.size() - 1;
+
+        Label initials = new Label(session != null ? session.initials() : "");
+        initials.setStyle("-fx-text-fill: " + BG + "; -fx-font-weight: bold; -fx-font-size: 9;");
+        javafx.scene.layout.StackPane badge = new javafx.scene.layout.StackPane(initials);
+        badge.setMinSize(24, 24);
+        badge.setMaxSize(24, 24);
+        // hsb(h, 50%, 83%) is the record page's hsl(h, 55%, 62%).
+        badge.setStyle("-fx-background-radius: 12; -fx-background-color: "
+            + (session != null ? "hsb(" + RecordSessions.hue(session.contributor()) + ", 50%, 83%)" : "transparent") + ";");
+
+        boolean filled = session == null || session.stamped();
+        String fill = session == null ? PACKET : session.stamped() ? toneColor(session.tone()) : BG;
+        Label number = new Label("#" + (packet + 1));
+        number.setStyle("-fx-text-fill: " + (filled ? BG : MUTED) + "; -fx-font-weight: bold; -fx-font-size: 12;");
+        javafx.scene.layout.StackPane circle = new javafx.scene.layout.StackPane(number);
+        circle.setMinSize(36, 36);
+        circle.setMaxSize(36, 36);
+        circle.setStyle("-fx-background-color: " + fill + "; -fx-background-radius: 18; -fx-border-radius: 18;"
+            + (filled ? "" : "-fx-border-color: " + MUTED + "; -fx-border-width: 2; -fx-border-style: dashed;"));
+        String ringColor = switch (state) {
+            case CURRENT -> BLUE;
+            case DONE -> GREEN;
+            case FAILED -> RED;
+            default -> "transparent";
+        };
+        javafx.scene.layout.StackPane ring = new javafx.scene.layout.StackPane(circle);
+        ring.setMinSize(46, 46);
+        ring.setMaxSize(46, 46);
+        ring.setStyle("-fx-border-color: " + ringColor + "; -fx-border-width: 2.5; -fx-border-radius: 23;");
+
+        // The line between two nodes runs through the circles: half of it on each side.
+        Region before = edge(!first), after = edge(!last);
+        HBox lane = new HBox(before, ring, after);
+        lane.setAlignment(Pos.CENTER);
+        HBox.setHgrow(before, Priority.ALWAYS);
+        HBox.setHgrow(after, Priority.ALWAYS);
+        lane.setMaxWidth(Double.MAX_VALUE);
+
+        Label name = new Label(ellipsis(title, 20));
+        name.setStyle("-fx-text-fill: " + TEXT + "; -fx-font-size: 11; -fx-font-weight: bold;");
+        Label who;
+        if (session == null) {
+            who = new Label(count + (count == 1 ? " instruction" : " instructions"));
+            who.setStyle("-fx-text-fill: " + PACKET + "; -fx-font-size: 10; -fx-font-weight: bold;");
+        } else if (!session.stamped()) {
+            who = new Label("Unstamped");
+            who.setStyle("-fx-text-fill: " + MUTED + "; -fx-font-size: 10; -fx-font-weight: bold;");
+        } else {
+            String validator = session.validator() != null ? ellipsis(session.validator(), 20) : "";
+            who = new Label((session.signed() ? "✓ " : "") + validator);
+            who.setStyle("-fx-text-fill: " + (session.signed() ? GREEN : MUTED) + "; -fx-font-size: 10;");
+        }
+        Label date = new Label(session != null ? session.date() : "");
+        date.setStyle("-fx-text-fill: " + MUTED + "; -fx-font-size: 9;");
+
+        VBox node = new VBox(2, badge, lane, name, who, date);
+        node.setAlignment(Pos.TOP_CENTER);
+        node.setMinWidth(150);
+        node.setPrefWidth(150);
+        node.setMaxWidth(150);
+        return node;
+    }
+
+    /** Half of the line between two nodes, or an empty space at either end of the strip. */
+    private static Region edge(boolean shown) {
+        Region line = new Region();
+        line.setMinSize(0, 3);
+        line.setPrefHeight(3);
+        line.setMaxSize(Double.MAX_VALUE, 3);
+        line.setStyle("-fx-background-color: " + (shown ? BORDER : "transparent") + ";");
+        return line;
+    }
+
+    /** The colour of a stamped session's circle, as on the record page. */
+    private static String toneColor(RecordSessions.Tone tone) {
+        return switch (tone) {
+            case HIGH -> GREEN;
+            case MEDIUM, DEGRADED -> PEACH;
+            case LOW, COMPROMISED -> RED;
+            case OTHER -> BLUE;
+            case NONE -> MUTED;
+        };
+    }
+
+    private static String ellipsis(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
     }
 
     /** "image — N step(s) [— certified session i/n] — compat X" line under the source field. */
@@ -1127,6 +1270,25 @@ class QTraceReplayPlayer {
     // was free to leave the freshly-expanded list at whatever sliver of space it already had
     // (as little as 1-2 rows) instead of opening up to a usable size.
     private static final double TARGET_EXPANDED_MIN_HEIGHT = 172;
+
+    private void setConsoleExpanded(boolean expanded) {
+        if (consoleExpanded == expanded) return;
+        consoleExpanded = expanded;
+        applyConsoleExpanded();
+    }
+
+    /**
+     * Folded: the log area goes, and the pane under Instructions is locked to its content (the
+     * transport, the header, the status line), so Instructions takes the rest. Unfolded: the
+     * log area is back and the divider can move, with room for a few lines right away.
+     */
+    private void applyConsoleExpanded() {
+        consoleChevron.setText(consoleExpanded ? "▴" : "▾");
+        logArea.setVisible(consoleExpanded);
+        logArea.setManaged(consoleExpanded);
+        bottomPane.setMaxHeight(consoleExpanded ? Double.MAX_VALUE : Region.USE_PREF_SIZE);
+        bottomPane.setMinHeight(consoleExpanded ? CONSOLE_EXPANDED_MIN_HEIGHT : Region.USE_PREF_SIZE);
+    }
 
     private void applyTargetExpanded() {
         targetChevron.setText(targetExpanded ? "▴" : "▾");
@@ -1493,13 +1655,15 @@ class QTraceReplayPlayer {
         validatedOnlyCheckBox.disableProperty().bind(runningProperty.or(javafx.beans.binding.Bindings.isEmpty(rows)));
         Region titleSpacer = new Region();
         HBox.setHgrow(titleSpacer, Priority.ALWAYS);
-        packetStrip = new HBox(6);
+        packetStrip = new HBox(0);
         packetStrip.setAlignment(Pos.TOP_LEFT);
         packetStrip.setPadding(new Insets(8, 10, 8, 10));
         packetScroll = new ScrollPane(packetStrip);
         packetScroll.setFitToHeight(true);
         packetScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        packetScroll.setMinHeight(92);
+        // Five rows per node (badge, circle, title, validator, day) and the scroll bar.
+        packetScroll.setMinHeight(156);
+        packetScroll.setPrefHeight(156);
         packetScroll.setStyle("-fx-background: " + BG + "; -fx-background-color: " + BG + ";"
             + "-fx-border-color: " + BORDER + "; -fx-border-radius: 4;");
         packetScroll.setVisible(false);
@@ -1905,6 +2069,7 @@ class QTraceReplayPlayer {
             new Alert(Alert.AlertType.INFORMATION, "Select a Target to execute the instructions.").showAndWait();
             return;
         }
+        setConsoleExpanded(true);
         TargetRow target = checked.stream().filter(this::isTargetActive).findFirst().orElse(checked.get(0));
         if (cursor == 0 && activeBatch == null) resetRunCounters();
         setTransportEnabled(false);
@@ -1968,6 +2133,7 @@ class QTraceReplayPlayer {
     }
 
     private void startPlayingUi() {
+        setConsoleExpanded(true);
         playing = true;
         playBtn.setText("⏸");
         setTransportEnabled(false);
@@ -2556,7 +2722,6 @@ class QTraceReplayPlayer {
 
     private void setTransportEnabled(boolean enabled) {
         playBtn.setDisable(!enabled);
-        nextBtn.setDisable(!enabled);
     }
 
     private Button transportButton(String text, javafx.event.EventHandler<javafx.event.ActionEvent> action) {

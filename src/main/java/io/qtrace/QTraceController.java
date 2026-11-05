@@ -197,7 +197,7 @@ public class QTraceController {
     // Captured-step count at the moment of lastStamp — imageHash alone (pixel content)
     // doesn't change when new steps/annotations are added to the same image, so it can't
     // tell "stamped" from "stamped, then more work happened" on its own.
-    private int              lastStampStepCount = -1;
+    private long             lastStampChanges = -1; // the capture's change count at the last stamp (CaptureChanges)
 
     // "Don't ask again this session" for the forgotten-stamp reminder — in-memory only,
     // resets on QuPath restart by design.
@@ -350,17 +350,19 @@ public class QTraceController {
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
         if (qupath.getStage() != null) alert.initOwner(qupath.getStage());
         alert.setTitle(QTraceI18n.t("recover.title"));
-        alert.setHeaderText(QTraceI18n.f("recover.header", name));
         String content = draft.snapshot() != null
             ? QTraceI18n.f("recover.content", steps, when)
             : QTraceI18n.f("recover.content.noSnapshot", steps, when);
         if (qpdataChanged) content += "\n\n" + QTraceI18n.t("recover.content.qpdataChanged");
-        alert.setContentText(content);
         ButtonType btnRestore = new ButtonType(QTraceI18n.t("recover.restore"), ButtonBar.ButtonData.OK_DONE);
         ButtonType btnKeep    = new ButtonType(QTraceI18n.t("recover.keep"),    ButtonBar.ButtonData.CANCEL_CLOSE);
         if (qpdataChanged) alert.getButtonTypes().setAll(btnKeep);
-        else               alert.getButtonTypes().setAll(btnRestore, btnKeep);
-        alert.getDialogPane().setMinWidth(520);
+        else               alert.getButtonTypes().setAll(btnKeep, btnRestore);
+        // The qTrace look: QuPath's own default button is light blue under white text, unreadable.
+        DialogLook.apply(alert, QTraceI18n.t("recover.title").replace("qTrace — ", ""),
+            QTraceI18n.f("recover.header", name), DialogLook.text(content),
+            qpdataChanged ? btnKeep : btnRestore, DialogLook.BLUE, btnKeep);
+        alert.getDialogPane().setPrefWidth(460);
 
         Optional<ButtonType> result = alert.showAndWait();
         boolean restore = !qpdataChanged && result.isPresent() && result.get() == btnRestore;
@@ -503,11 +505,11 @@ public class QTraceController {
     private void syncPanelState() {
         if (panel == null) return;
         boolean attached = logger.isAttached();
-        int steps        = logger.getCapturedSteps().size();
+        int steps        = logger.getStepCount();
         int preExisting  = logger.getPreExistingStepCount();
         int manual       = logger.getManualAnnotationCount();
         Platform.runLater(() -> {
-            panel.setRecordingActive(attached);
+            panel.setRecordingActive(attached && !logger.isCapturePaused());
             panel.updateStepCount(steps, preExisting, manual);
             panel.setRecordReady(steps > 0);
             if (attached && steps > 0)
@@ -538,9 +540,8 @@ public class QTraceController {
                 return;
             }
             String imageName = imageData.getServer().getMetadata().getName();
-            String base = imageName.replaceAll("[^a-zA-Z0-9._-]", "_");
             Path exportDir  = QTraceConfig.get().outputExportDir();
-            Path qtracePath = exportDir.resolve(base + ".qtrace");
+            Path qtracePath = QTraceExporter.fileFor(exportDir, imageName);
             if (!Files.exists(qtracePath) || !Files.isDirectory(exportDir)) {
                 panel.setPushEnabled(false);
                 return;
@@ -1017,11 +1018,20 @@ public class QTraceController {
         try {
             var imageData = logger.getCurrentImageData();
             if (imageData == null) return null;
-            String base = imageData.getServer().getMetadata().getName()
-                .replaceAll("[^a-zA-Z0-9._-]", "_");
-            Path outFile = QTraceConfig.get().outputExportDir().resolve(base + ".qtrace");
+            Path outFile = QTraceExporter.fileFor(QTraceConfig.get().outputExportDir(),
+                imageData.getServer().getMetadata().getName());
             return Files.exists(outFile) ? outFile.toFile() : null;
         } catch (Exception ignored) { return null; }
+    }
+
+    /**
+     * The .qtrace of the image open in the viewer, as it is on disk (what was done since the
+     * last commit is not in it yet), or null: no image open, or nothing recorded for it yet.
+     * The player's "Trace of « image »".
+     */
+    public static File openImageRecord() {
+        QTraceController c = active;
+        return c != null && c.logger != null ? c.currentQtraceFile() : null;
     }
 
     /** Opens the current image's .qtrace file with whatever the OS resolves for it, if one exists. */
@@ -1117,6 +1127,7 @@ public class QTraceController {
                         capturedOutput.clear();
                         capturingOutput = true;
                         if (logger != null) logger.setScriptRunning(true);
+                        CaptureEvents.started(CaptureEvents.SCRIPT, "Script running");
 
                         String text = null;
                         if (rawScriptText instanceof javafx.beans.value.ObservableValue<?> stProp) {
@@ -1132,6 +1143,9 @@ public class QTraceController {
                         pause.setOnFinished(e -> {
                             capturingOutput = false;
                             if (logger != null) logger.setScriptRunning(false);
+                            java.time.Instant since = CaptureEvents.runningSince(CaptureEvents.SCRIPT);
+                            CaptureEvents.finished(CaptureEvents.SCRIPT);
+                            if (logger != null) logger.scriptEnded(since);
                             if (!capturedOutput.isEmpty() && panel != null) {
                                 capturedOutput.forEach(line -> ActivityLog.add("  out> " + line));
                             }
@@ -1345,10 +1359,9 @@ public class QTraceController {
     private boolean maybePromptForgottenStamp(ImageData<BufferedImage> oldData, Runnable proceed) {
         boolean hasSteps = logger != null && logger.hasNewSteps();
         String  imageHash = logger != null ? logger.getImageHash() : null;
-        int     currentStepCount = logger != null ? logger.getCapturedSteps().size() : 0;
         boolean alreadyStamped = imageHash != null && lastStamp != null
             && imageHash.equals(lastStamp.imageHash())
-            && currentStepCount <= lastStampStepCount;
+            && lastStampChanges >= 0 && logger.getChangeCount() == lastStampChanges;
 
         if (skipStampReminder || !QTraceConfig.get().isPromptUnstampedReminder()
             || oldData == null || logger == null || !hasSteps) return false;
@@ -1398,6 +1411,11 @@ public class QTraceController {
             ActivityLog.add("Nothing to record — no steps captured yet.");
             return;
         }
+        // A paused capture left things out: the validator is told before stamping, and the record says it.
+        if (logger.getPauseCount() > 0 && !confirmStampAfterPause()) {
+            ActivityLog.add("Stamp cancelled — capture was paused in this session.");
+            return;
+        }
         // The stamp binds qpdata_sha256 to the file on disk: stamping unsaved work would
         // certify a stale .qpdata that doesn't contain what the validator is attesting.
         var imageData = logger.getCurrentImageData();
@@ -1436,7 +1454,7 @@ public class QTraceController {
                     lastStamp = stamp;
                     evidencedStamp = stamp;
                     stampEvidence = ValidationStamper.takeEvidence();
-                    lastStampStepCount = logger.getCapturedSteps().size();
+                    lastStampChanges = logger.getChangeCount();
                     ActivityLog.add("Validation stamp recorded:");
                     ActivityLog.add("  validator  : " + stamp.validator());
                     ActivityLog.add("  scope      : " + stamp.scope());
@@ -1444,6 +1462,7 @@ public class QTraceController {
                     if (!stamp.notes().isEmpty())
                         ActivityLog.add("  notes      : " + stamp.notes());
                     if (panel != null) panel.setValidated(true, stamp.validator());
+                    CaptureEvents.captured(CaptureEvents.STAMP, "Stamped by " + stamp.validator() + " · " + stamp.scope(), null);
                     exportReport();
                     refreshIntegrity();
                     // The record is on disk: views of the project update this one image.
@@ -1451,6 +1470,36 @@ public class QTraceController {
                 },
                 () -> { ActivityLog.add("Record cancelled."); }
             );
+    }
+
+    /** Pauses or resumes capture — for a module (the Logbook's Live button). FX thread. */
+    public void setCapturePaused(boolean paused) {
+        if (logger != null) logger.setCapturePaused(paused);
+    }
+
+    public boolean isCapturePaused() {
+        return logger != null && logger.isCapturePaused();
+    }
+
+    /** Stamp anyway (true) or Cancel, when capture was paused in this session — Esc cancels. */
+    private boolean confirmStampAfterPause() {
+        int missed = logger.getUncapturedCount(), pauses = logger.getPauseCount();
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(qupath.getStage());
+        alert.setTitle("qTrace — Stamp");
+        ButtonType stamp  = new ButtonType("Stamp anyway", ButtonBar.ButtonData.OK_DONE);
+        ButtonType cancel = new ButtonType("Cancel", ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(cancel, stamp);
+        String what = missed == 0 ? "nothing was done while it was paused"
+            : missed + (missed == 1 ? " action was" : " actions were") + " done while it was paused and " + (missed == 1 ? "is" : "are") + " not in this trace";
+        DialogLook.apply(alert, "Capture was paused",
+            "Paused " + pauses + (pauses == 1 ? " time" : " times") + " in this session" + (logger.isCapturePaused() ? ", and still paused" : ""),
+            DialogLook.text("Capture was paused: " + what + ". The record declares each pause, with what it left out. "
+                + "A replay will not redo what was done while paused."),
+            stamp, DialogLook.BLUE, cancel);
+        if (alert.getDialogPane().lookupButton(stamp) instanceof javafx.scene.control.Button b) b.setDefaultButton(false);
+        if (alert.getDialogPane().lookupButton(cancel) instanceof javafx.scene.control.Button c) c.setDefaultButton(true);
+        return alert.showAndWait().filter(b -> b == stamp).isPresent();
     }
 
     /** "Save now & Continue" (true) or Cancel — Esc cancels. */
@@ -1565,8 +1614,8 @@ public class QTraceController {
             if (QTracePluginManager.getEntitled() == null) return null;
             var imageData = logger.getCurrentImageData();
             if (imageData == null) return null;
-            String base = imageData.getServer().getMetadata().getName().replaceAll("[^a-zA-Z0-9._-]", "_");
-            Path outFile = QTraceConfig.get().outputExportDir().resolve(base + ".qtrace");
+            Path outFile = QTraceExporter.fileFor(QTraceConfig.get().outputExportDir(),
+                imageData.getServer().getMetadata().getName());
             if (!Files.exists(outFile)) return null;
             return BasicRecord.restampedFrom(JsonParser.parseString(Files.readString(outFile)).getAsJsonObject(), true);
         } catch (Exception ignored) { return null; }
@@ -1576,9 +1625,8 @@ public class QTraceController {
         try {
             var imageData = logger.getCurrentImageData();
             if (imageData == null) return null;
-            String imageName = imageData.getServer().getMetadata().getName();
-            String base = imageName.replaceAll("[^a-zA-Z0-9._-]", "_");
-            java.nio.file.Path outFile = QTraceConfig.get().outputExportDir().resolve(base + ".qtrace");
+            java.nio.file.Path outFile = QTraceExporter.fileFor(QTraceConfig.get().outputExportDir(),
+                imageData.getServer().getMetadata().getName());
             if (!java.nio.file.Files.exists(outFile)) return null;
             JsonObject root = JsonParser.parseString(java.nio.file.Files.readString(outFile)).getAsJsonObject();
             return root.has("status") ? root.get("status").getAsString() : null;
@@ -2072,10 +2120,10 @@ public class QTraceController {
         logger.resetCapture();
         drafts.discard();
         lastStamp = null;
-        lastStampStepCount = -1;
+        lastStampChanges = -1;
         if (panel != null) {
             panel.setValidated(false, "");
-            panel.setRecordingActive(true);
+            panel.setRecordingActive(!logger.isCapturePaused());
         }
     }
 

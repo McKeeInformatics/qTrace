@@ -113,7 +113,10 @@
       '<div class="flow"><b>QuPath</b><span>→</span><span>qtrace.ca</span><span>→</span><b>Authorize QuPath</b></div>' +
       '<div class="check ' + cls + '" style="width:100%;max-width:340px"><span class="dot">' +
       (d.state === 'approved' || d.state === 'account' ? '✓' : d.state === 'failed' ? '!' : '') + '</span><span>' + esc(line) + '</span></div>' +
-      (retry || reopen ? '<div class="actions">' + retry + reopen + '</div>' : '') + '</div>';
+      (retry || reopen ? '<div class="actions">' + retry + reopen + '</div>' : '') +
+      // QuPath opens the computer's default browser, not always the one signed in to qtrace.ca.
+      (d.state === 'waiting' ? '<p class="elsewhere">Signed in to qtrace.ca in another browser? Open <b>qtrace.ca/device</b> there and type this code.</p>' : '') +
+      '</div>';
   }
 
   function installHTML() {
@@ -157,6 +160,9 @@
     workfloweditor: '<line x1="6" y1="7.6" x2="6" y2="16.4" ' + S + ' stroke-width="1.7"/><circle cx="6" cy="5.2" r="2.4" ' + S + ' stroke-width="1.7"/>' +
       '<circle cx="6" cy="18.8" r="2.4" ' + S + ' stroke-width="1.7"/><polygon points="12.2,17.8 13.2,14.2 19.4,8 22,10.6 15.8,16.8" ' + S + ' stroke-width="1.6"/>' +
       '<line x1="17.9" y1="9.5" x2="20.5" y2="12.1" ' + S + ' stroke-width="1.4"/>',
+    logbook: '<circle cx="12" cy="12" r="3" fill="currentColor"/>' +
+      '<path d="M7.62 7.62A6.2 6.2 0 0 0 7.62 16.38M16.38 16.38A6.2 6.2 0 0 0 16.38 7.62" ' + S + ' stroke-width="1.7"/>' +
+      '<path d="M4.34 5.57A10 10 0 0 0 4.34 18.43M19.66 18.43A10 10 0 0 0 19.66 5.57" ' + S + ' stroke-width="1.5"/>',
     security: '<path d="M12 3L19 6V11C19 15.4 16 19 12 21C8 19 5 15.4 5 11V6Z" ' + S + ' stroke-width="1.7"/>' +
       '<circle cx="12" cy="10.4" r="1.9" ' + S + ' stroke-width="1.5"/><line x1="12" y1="12.3" x2="12" y2="15.4" ' + S + ' stroke-width="1.5"/>',
     compliance: '<path d="M12 3L19 6V11C19 15.4 16 19 12 21C8 19 5 15.4 5 11V6Z" ' + S + ' stroke-width="1.7"/>' +
@@ -579,8 +585,8 @@
       var acc = isAccount();
       var title = (acc && s.account.title) || s.title;
       var text = (acc && s.account.text) ? signedInLine() + ' ' + s.account.text : s.text;
-      el.querySelector('h2').textContent = title;
-      el.querySelector('p').textContent = text;
+      el.querySelector('.copy h2').textContent = title;
+      el.querySelector('.copy p').textContent = text;
     });
     // In QuPath every event arrives here (through the URL fragment): the install slide follows its state.
     refreshInstallCopy();
@@ -701,7 +707,7 @@
     var el = document.querySelector('.slide[data-id="install"]');
     if (!el || !content) return;
     var s = content.slides.filter(function (x) { return x.id === 'install'; })[0];
-    var h = el.querySelector('h2'), p = el.querySelector('p'), i = state.install;
+    var h = el.querySelector('.copy h2'), p = el.querySelector('.copy p'), i = state.install;
     var failed = (i.modules || []).some(function (m) { return m.failed; });
     // The restart is offered once every module has arrived; the line says so at its arrival.
     Array.prototype.forEach.call(el.querySelectorAll('[data-act="quit"]'), function (b) { b.disabled = i.state !== 'done'; });
