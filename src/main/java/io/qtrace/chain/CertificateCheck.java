@@ -28,6 +28,7 @@ import io.qtrace.ProvenanceDiff.Kind;
 import io.qtrace.StampIntegrity;
 import io.qtrace.StampSigner;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -190,12 +191,29 @@ public final class CertificateCheck {
             return List.of(new Finding(Kind.CERTIFICATE, name, "present at the stamp", "missing - deleted after the stamp"));
         try {
             List<Finding> out = new ArrayList<>();
-            for (CertificateV12.Problem p : CertificateV12.checkContent(cert, Files.readAllBytes(qtsession), Map.of()).problems())
+            // An encrypted record (encrypt.md, lot E2): the clear working copy is checked by what the
+            // certificate signs of its content, the ciphertext beside it by its hash.
+            for (CertificateV12.Problem p : CertificateV12.checkWorkingCopy(cert, Files.readAllBytes(qtsession)).problems())
                 out.add(new Finding(Kind.CERTIFICATE, name, "as the certificate signs it", p.message()));
+            if (CertificateV12.sessionEncrypted(cert)) out.addAll(sealedCipherFindings(cert, qtsession));
             return out;
         } catch (Exception e) {
             return List.of(new Finding(Kind.CERTIFICATE, name, "readable", "unreadable: " + e.getMessage()));
         }
+    }
+
+    /** The encrypted session of an encrypted record, {@code <certId>.sealed/session.age}: the bytes the certificate signs. */
+    private static List<Finding> sealedCipherFindings(JsonObject cert, Path qtsession) throws IOException {
+        String n = qtsession.getFileName().toString();
+        Path cipher = qtsession.resolveSibling(n.substring(0, n.length() - ".qtsession".length()) + ".sealed")
+            .resolve("session.age");
+        String label = cipher.getParent().getFileName() + "/" + cipher.getFileName();
+        if (!Files.isRegularFile(cipher))
+            return List.of(new Finding(Kind.CERTIFICATE, label, "present at the stamp", "missing - deleted after the stamp"));
+        List<Finding> out = new ArrayList<>();
+        for (CertificateV12.Problem p : CertificateV12.checkContent(cert, Files.readAllBytes(cipher), Map.of()).problems())
+            out.add(new Finding(Kind.CERTIFICATE, label, "as the certificate signs it", p.message()));
+        return out;
     }
 
     private static boolean isString(JsonElement e, String value) {

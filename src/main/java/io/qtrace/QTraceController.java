@@ -189,6 +189,8 @@ public class QTraceController {
     // only that very stamp carries them to Compliance, never one restored or rebuilt later.
     private ValidationStamp            evidencedStamp = null;
     private java.util.List<StampEvidence> stampEvidence = java.util.List.of();
+    // Encrypt checked in the dialog: the sealing prepared for that very stamp (PayloadCipher.prepare), used once.
+    private RecordSealing stampSealing = null;
     private Path            lastCertPath  = null;  // written by exportReport(), used by pushToWorkspace()
     private Path            lastQtracePath = null;
     private String          lastRecordId   = null;  // qtb_… of a stamp that produced no certificate (BasicRecord); null when certified
@@ -1454,6 +1456,7 @@ public class QTraceController {
                     lastStamp = stamp;
                     evidencedStamp = stamp;
                     stampEvidence = ValidationStamper.takeEvidence();
+                    stampSealing = ValidationStamper.takeSealing();
                     lastStampChanges = logger.getChangeCount();
                     ActivityLog.add("Validation stamp recorded:");
                     ActivityLog.add("  validator  : " + stamp.validator());
@@ -1717,12 +1720,27 @@ public class QTraceController {
                     // and the proofs the dialog's blocks joined to this stamp (second factor, D7).
                     List<RecordFile> recordFiles = RecordFile.of(lastThumbnailPath, lastGeojsonPath,
                         logger.getKnownClassifiers().values(), logger.getImportedFiles().values());
-                    Path certPath = ep.buildCertificate(lastStamp, lastSession, imageRoot, outDir, recordFiles,
-                        lastStamp == evidencedStamp ? stampEvidence : java.util.List.of());
+                    java.util.List<StampEvidence> evidence = lastStamp == evidencedStamp ? stampEvidence : java.util.List.of();
+                    // Encrypt checked: every file sealed here first, so the certificate signs the ciphertext.
+                    RecordSealing sealing = lastStamp == evidencedStamp ? stampSealing : null;
+                    stampSealing = null;
+                    RecordEncryption encryption = sealing != null ? new RecordEncryption(sealing) : null;
+                    Path certPath = encryption == null
+                        ? ep.buildCertificate(lastStamp, lastSession, imageRoot, outDir, recordFiles, evidence)
+                        : ep.buildCertificate(lastStamp, lastSession, imageRoot, outDir, encryption.seal(recordFiles),
+                            evidence, encryption);
                     if (certPath != null) {
                         lastCertPath = certPath;
                         QTraceExporter.appendExternalFile(outFile, "cert", certPath);
                         ActivityLog.add("  .qtcert: " + certPath.getFileName());
+                        if (encryption != null) {
+                            try {
+                                encryption.sealQtrace(certPath, outFile);
+                                ActivityLog.add(QTraceI18n.f("stamp.encrypt.sealed", encryption.recipients()));
+                            } catch (Exception e) {
+                                ActivityLog.add(QTraceI18n.f("stamp.encrypt.error", e.getMessage()));
+                            }
+                        }
                         if (panel != null) panel.setPushEnabled(true);
                     }
                 } catch (Exception e) {
@@ -1817,6 +1835,14 @@ public class QTraceController {
         if (ep == null) return;
         // Certified: the certificate and its chain of custody. Basic (no certificate): the qtb_ id alone.
         PushSelection sel = PushSelection.of(lastCertPath, lastRecordId, lastQtracePath);
+        // With the Encrypt module (or for an encrypted record), the Send window says what leaves first:
+        // encrypted or not, as chosen at the stamp. Read-only: a record is never encrypted on the way.
+        boolean encrypted = sel.kind() == PushSelection.Kind.CERTIFIED && SealedRecord.isEncrypted(sel.certPath());
+        if ((PayloadCiphers.entitled() != null || encrypted) && sel.kind() == PushSelection.Kind.CERTIFIED
+                && !SendToWorkspaceDialog.show(qupath.getStage(), lastQtracePath.getFileName().toString(), encrypted)) {
+            ActivityLog.add("☁ Upload cancelled.");
+            return;
+        }
         if (sel.kind() == PushSelection.Kind.NOTHING) {
             ActivityLog.add("☁ Nothing to push — export first.");
             return;
@@ -1846,6 +1872,7 @@ public class QTraceController {
             } else {
                 ActivityLog.add("  · record " + sel.recordId() + " (not certified)");
             }
+            if (encrypted) ActivityLog.add("  · " + QTraceI18n.t("send.state.encrypted") + " (age v1): ciphertext only");
             for (ClassifierRecord clf : classifiers)
                 ActivityLog.add("  · classifiers/" + clf.name + ".json");
             for (ImportedObjectFileRecord imp : importedFiles)
@@ -1899,6 +1926,13 @@ public class QTraceController {
             showGraphInfo(QTraceI18n.t("report.window.title"), QTraceI18n.t("report.info.noqtrace"));
             return;
         }
+        // An encrypted record's content never goes to qtrace.ca: no activity report for it.
+        try {
+            if (SealedRecord.namesEncryptedRecord(JsonParser.parseString(Files.readString(qtrace.toPath())).getAsJsonObject())) {
+                showGraphInfo(QTraceI18n.t("report.window.title"), QTraceI18n.t("report.encrypted"));
+                return;
+            }
+        } catch (Exception ignored) {}
         ActivityLog.add("▤ " + QTraceI18n.t("report.generating"));
         // Build the digest off the FX thread — a .qtrace can be tens of MB.
         CompletableFuture.supplyAsync(() -> ep.buildReportDigest(qtrace.toPath()))

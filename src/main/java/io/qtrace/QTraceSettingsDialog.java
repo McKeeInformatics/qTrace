@@ -655,7 +655,7 @@ public class QTraceSettingsDialog {
 
         VBox pageAbout = QTraceAboutDialog.buildContent();
 
-        Object[][] sections = {
+        java.util.List<Object[]> sectionList = new java.util.ArrayList<>(java.util.List.of(new Object[][] {
             {"Identity",       pageIdentity},
             {"Certificate",    pageLicense},
             {"Paths",          pagePaths},
@@ -663,11 +663,29 @@ public class QTraceSettingsDialog {
             {"Preferences",    pagePreferences},
             {"Autosave",       pageAutosave},
             {"Appearance",     pageAppearance},
-            {"About qTrace",   pageAbout},
-        };
+        }));
         // Looked up by the screenshot harness to click into a section without a real mouse —
         // see ScreenshotHarness / tools/screenshots.
-        String[] sectionIds = {"identity", "licence", "paths", "network", "preferences", "autosave", "appearance", "about"};
+        java.util.List<String> idList = new java.util.ArrayList<>(java.util.List.of(
+            "identity", "licence", "paths", "network", "preferences", "autosave", "appearance"));
+        // Pages of modules (Encrypt...) stand between Appearance and About; each saves what it changes itself.
+        for (SettingsSection m : SettingsSections.create()) {
+            Node content;
+            try {
+                content = m.content();
+            } catch (RuntimeException | LinkageError ex) {
+                System.err.println("[qTrace] Settings: the page " + m.id() + " failed: " + ex);
+                continue;
+            }
+            VBox page = new VBox(content);
+            page.setPadding(new Insets(4, 20, 8, 20));
+            sectionList.add(new Object[] {m.title(), page});
+            idList.add(m.id());
+        }
+        sectionList.add(new Object[] {"About qTrace", pageAbout});
+        idList.add("about");
+        Object[][] sections = sectionList.toArray(new Object[0][]);
+        String[] sectionIds = idList.toArray(new String[0]);
 
         for (int i = 0; i < sections.length; i++) {
             Object[] s = sections[i];

@@ -302,6 +302,46 @@ public final class CertificateV12 {
         return new ContentCheck(problems, checked, absent, held, sealed);
     }
 
+    /**
+     * The working copy of an encrypted record's sealed session (docs/architecture/encrypt.md, lot E2):
+     * the clear {@code <certId>.qtsession} the stamp keeps on the workstation, while the certificate
+     * signs the hash of its ciphertext. No hash binds the clear bytes (decision Q6), so what is
+     * checked is what the certificate signs of its content: its certificate ID, the case commitment,
+     * the number of steps and their Merkle root. For a certificate whose session is stored as it is,
+     * this is {@link #checkContent} itself.
+     */
+    public static ContentCheck checkWorkingCopy(JsonObject cert, byte[] clearQtsession) {
+        JsonObject signed = cert.getAsJsonObject("signed");
+        JsonObject session = null;
+        for (JsonElement el : signed.getAsJsonArray("files"))
+            if ("session".equals(el.getAsJsonObject().get("ref").getAsString())) session = el.getAsJsonObject();
+        if (session == null || "identity".equals(session.get("encoding").getAsString()))
+            return checkContent(cert, clearQtsession, Map.of());
+        List<Problem> problems = new ArrayList<>();
+        JsonObject doc = clearQtsession == null ? null : readQtsession(clearQtsession);
+        if (clearQtsession == null)
+            return new ContentCheck(problems, List.of(), List.of("session"), List.of(), null);
+        if (doc == null) {
+            problems.add(new Problem("session", "format", "the sealed session is not a " + QTSESSION_FORMAT + " file"));
+            return new ContentCheck(problems, List.of(), List.of(), List.of(), null);
+        }
+        Problem problem = sessionProblem(signed, doc);
+        if (problem != null) {
+            problems.add(problem);
+            return new ContentCheck(problems, List.of(), List.of(), List.of(), null);
+        }
+        return new ContentCheck(problems, List.of("session"), List.of(), List.of(), doc);
+    }
+
+    /** Whether a verified 1.2 certificate signs its session stored encrypted (encoding age-v1). */
+    public static boolean sessionEncrypted(JsonObject cert) {
+        for (JsonElement el : cert.getAsJsonObject("signed").getAsJsonArray("files")) {
+            JsonObject e = el.getAsJsonObject();
+            if ("session".equals(e.get("ref").getAsString())) return "age-v1".equals(e.get("encoding").getAsString());
+        }
+        return false;
+    }
+
     /** A .qtsession as an object with its required fields, or null. */
     public static JsonObject readQtsession(byte[] data) {
         try {

@@ -27,7 +27,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.Map;
 
 /**
  * What QuPath reads in a stamp's certificate besides checking it ({@link CertificateCheck}): the one
@@ -102,7 +101,8 @@ public final class CertificateFacts {
 
     private static Stamped sealed(JsonObject cert, Path sealed) throws IOException {
         if (sealed == null || !Files.isRegularFile(sealed) || !CertificateV12.check(cert, null).valid()) return null;
-        JsonObject q = CertificateV12.checkContent(cert, Files.readAllBytes(sealed), Map.of()).qtsession();
+        // An encrypted record keeps its sealed session in clear here, its ciphertext in <certId>.sealed/.
+        JsonObject q = CertificateV12.checkWorkingCopy(cert, Files.readAllBytes(sealed)).qtsession();
         return q != null ? new Stamped(q.getAsJsonObject("session"), q.get("case_id").getAsString()) : null;
     }
 

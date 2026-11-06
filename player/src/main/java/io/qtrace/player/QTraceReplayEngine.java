@@ -79,7 +79,7 @@ public class QTraceReplayEngine {
         if (source == null || source.isBlank()) throw new IllegalArgumentException("source is blank");
 
         RecordSource src = RecordSource.parse(source);
-        if (src.local()) return Files.readString(Path.of(source));
+        if (src.local()) return readable(Files.readString(Path.of(source)));
 
         String certId = src.certId();
         if (src.token() != null) {
@@ -90,7 +90,16 @@ public class QTraceReplayEngine {
             CERT_BY_TOKEN.put(src.token(), certId);
             TOKEN_BY_CERT.put(certId, src.token());
         }
-        return fetchUrl(RecordSource.contentUrl(BASE_URL, certId, "qtrace", TOKEN_BY_CERT.get(certId)));
+        return readable(fetchUrl(RecordSource.contentUrl(BASE_URL, certId, "qtrace", TOKEN_BY_CERT.get(certId))));
+    }
+
+    /**
+     * A record encrypted by its author (age v1, the Encrypt module) stops here with the sentence to
+     * show ("Install Encrypt..."), rather than as JSON that does not parse. Reading one is lot E3.
+     */
+    static String readable(String qtrace) throws io.qtrace.EncryptedRecordException {
+        if (qtrace != null && qtrace.startsWith(io.qtrace.SealedRecord.AGE_HEADER)) throw new io.qtrace.EncryptedRecordException();
+        return qtrace;
     }
 
     /**

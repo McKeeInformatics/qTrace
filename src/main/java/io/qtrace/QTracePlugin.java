@@ -115,6 +115,34 @@ public interface QTracePlugin {
     }
 
     /**
+     * Whether this Compliance seals an encrypted record ({@link #buildCertificate(ValidationStamp,
+     * JsonObject, JsonObject, Path, List, List, RecordEncryption)}). Validate &amp; Stamp offers to
+     * encrypt only with one that does: an older one would sign its session in clear.
+     */
+    default boolean sealsRecords() { return false; }
+
+    /**
+     * The certificate of an encrypted record (docs/architecture/encrypt.md, lot E2): {@code files}
+     * are already sealed ({@link RecordEncryption#seal}, encoding age-v1, opaque names); the
+     * certificate seals its session with {@code encryption} ({@link RecordEncryption#sealSession}),
+     * signs the hash of every ciphertext, keeps the real names and plain hashes inside the encrypted
+     * session, and writes the sealed record beside it ({@link RecordEncryption#writeBeside}) before
+     * the certificate itself. {@code encryption} null: the record is not encrypted, as with the
+     * six-argument hook.
+     *
+     * <p>A Compliance that does not seal ({@link #sealsRecords} false) refuses an encrypted record:
+     * a record the validator asked to encrypt is never certified in clear.
+     */
+    default Path buildCertificate(ValidationStamp stamp, JsonObject sessionPayload,
+                                  JsonObject imageRoot, Path exportDir,
+                                  List<RecordFile> files, List<StampEvidence> evidence,
+                                  RecordEncryption encryption) {
+        if (encryption != null)
+            throw new UnsupportedOperationException("this Compliance module cannot certify an encrypted record");
+        return buildCertificate(stamp, sessionPayload, imageRoot, exportDir, files, evidence);
+    }
+
+    /**
      * The meaning of the signature the certificate will carry (21 CFR 11.50), shown beside the
      * stamp dialog's attestation box: the text the validator agrees to is the one signed.
      */

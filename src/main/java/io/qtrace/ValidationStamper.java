@@ -74,6 +74,19 @@ public class ValidationStamper {
         return e;
     }
 
+    // The sealing of the stamp the dialog last returned, when Encrypt was checked (PayloadCipher.prepare) - FX thread only.
+    private static RecordSealing lastSealing;
+
+    /**
+     * The sealing prepared for the stamp {@link #show} just returned, handed over once: the record
+     * is encrypted with it. Null when the validator did not ask to encrypt.
+     */
+    static RecordSealing takeSealing() {
+        RecordSealing s = lastSealing;
+        lastSealing = null;
+        return s;
+    }
+
     /** Closes the stamp dialog if one is open (= Cancel); true when it did. The Stamp button is a toggle. */
     static boolean closeIfOpen() {
         if (current == null || !current.isShowing()) return false;
@@ -122,6 +135,7 @@ public class ValidationStamper {
                                                   ReplaySkip.Summary replay,
                                                   String restampsBasicId) {
         lastEvidence = java.util.List.of();
+        lastSealing = null;
         Dialog<ValidationStamp> dialog = new Dialog<>();
         dialog.initOwner(owner);
         // Not modal: the panel button that opened it must stay clickable to close it again.
@@ -230,6 +244,37 @@ public class ValidationStamper {
             Theme.text(attestationBox, TEXT_MAIN);
         }
 
+        // Encrypt (the Encrypt module, docs/architecture/encrypt.md lot E2): the choice is made here.
+        PayloadCipher cipher = PayloadCiphers.entitled();
+        StampEncryptRow encryptRow = StampEncryptRow.of(cipher, ep);
+        CheckBox encryptBox = null;
+        Label encryptHint = null, encryptError = null;
+        javafx.scene.layout.VBox encryptCell = null;
+        if (encryptRow.shown()) {
+            encryptBox = new CheckBox(QTraceI18n.t("stamp.encrypt.box"));
+            encryptBox.setGraphic(LockIcon.of(GREEN));
+            encryptBox.setContentDisplay(javafx.scene.control.ContentDisplay.RIGHT);
+            encryptBox.setGraphicTextGap(8);
+            encryptBox.setId("stamp-encrypt");
+            encryptBox.setSelected(encryptRow.selected());
+            encryptBox.setDisable(!encryptRow.enabled());
+            Theme.text(encryptBox, TEXT_MAIN);
+            encryptHint = new Label(encryptRow.hint());
+            encryptHint.setWrapText(true);
+            encryptHint.setMaxWidth(340);
+            encryptHint.setStyle("-fx-text-fill: " + TEXT_MUTED + "; -fx-font-size: 11; -fx-padding: 0 0 0 26;");
+            encryptError = new Label();
+            encryptError.setId("stamp-encrypt-error");
+            encryptError.setWrapText(true);
+            encryptError.setMaxWidth(340);
+            encryptError.setStyle("-fx-text-fill: -qt-red; -fx-font-size: 11; -fx-padding: 0 0 0 26;");
+            encryptError.setVisible(false);
+            encryptError.setManaged(false);
+            encryptCell = new javafx.scene.layout.VBox(3, encryptBox, encryptHint, encryptError);
+            final Label err = encryptError;
+            encryptBox.selectedProperty().addListener((obs, o, n) -> { err.setVisible(false); err.setManaged(false); });
+        }
+
         ComboBox<String> statusBox = new ComboBox<>(
             FXCollections.observableArrayList(STATUS_LABELS));
         String preselect = "1-In Progress";
@@ -285,6 +330,11 @@ public class ValidationStamper {
         grid.add(fieldLabel("Notes / commit title"), 0, row); grid.add(notesArea,      1, row++);
         if (attestationBox != null) {
             grid.add(fieldLabel("Attestation *"),    0, row); grid.add(attestationBox, 1, row++);
+        }
+        if (encryptCell != null) {
+            Label encLabel = fieldLabel(QTraceI18n.t("stamp.encrypt.label"));
+            GridPane.setValignment(encLabel, javafx.geometry.VPos.TOP);
+            grid.add(encLabel, 0, row); grid.add(encryptCell, 1, row++);
         }
 
         // What the stamp binds to — read-only, set apart in a card under the form.
@@ -378,9 +428,14 @@ public class ValidationStamper {
 
         // Stamp, with module blocks: their checks first; the dialog closes only once all passed,
         // with their proofs. A refusal keeps it open (the block says why), Stamp again retries.
+        // With Encrypt checked, the record's sealing is prepared first (the author's verified keys):
+        // a record that cannot be encrypted is not stamped at all, never stamped in clear instead.
         final java.util.List<StampEvidence> proofs = new java.util.ArrayList<>();
+        final RecordSealing[] sealing = {null};
         final boolean[] checked = {false};
-        if (!sections.isEmpty()) {
+        final CheckBox encryptChoice = encryptBox;
+        final Label encryptProblem = encryptError;
+        if (!sections.isEmpty() || encryptChoice != null) {
             final String imgHashForCheck = imgHash;
             stampBtn.addEventFilter(javafx.event.ActionEvent.ACTION, e -> {
                 if (checked[0]) return;
@@ -388,19 +443,47 @@ public class ValidationStamper {
                 if (checking.get()) return;
                 checking.set(true);
                 updateOk.run();
-                stampBtn.setText("Checking…");
-                StampContext context = new StampContext(StampContext.newNonce(), currentImageName(), imgHashForCheck);
-                StampSections.check(sections, context).whenComplete((joined, err) ->
-                    javafx.application.Platform.runLater(() -> {
+                boolean encrypt = encryptChoice != null && encryptChoice.isSelected() && !encryptChoice.isDisabled();
+                stampBtn.setText(encrypt ? QTraceI18n.t("stamp.encrypt.checking") : "Checking…");
+                if (encryptProblem != null) { encryptProblem.setVisible(false); encryptProblem.setManaged(false); }
+                java.util.concurrent.CompletionStage<RecordSealing> prepared;
+                try {
+                    prepared = encrypt ? cipher.prepare(dialog.getDialogPane().getScene().getWindow())
+                                       : java.util.concurrent.CompletableFuture.completedFuture(null);
+                } catch (RuntimeException | LinkageError ex) {
+                    prepared = java.util.concurrent.CompletableFuture.failedFuture(ex);
+                }
+                prepared.whenComplete((ready, sealErr) -> javafx.application.Platform.runLater(() -> {
+                    if (sealErr != null || (encrypt && ready == null)) {
                         checking.set(false);
                         stampBtn.setText("Stamp");
                         updateOk.run();
-                        if (err != null || !dialog.isShowing()) return;
-                        proofs.clear();
-                        proofs.addAll(joined);
-                        checked[0] = true;
-                        stampBtn.fire();
-                    }));
+                        if (encryptProblem != null) {
+                            encryptProblem.setText(QTraceI18n.f("stamp.encrypt.failed", reason(sealErr)));
+                            encryptProblem.setVisible(true);
+                            encryptProblem.setManaged(true);
+                            dialog.getDialogPane().getScene().getWindow().sizeToScene();
+                        }
+                        return;
+                    }
+                    sealing[0] = ready;
+                    if (!sections.isEmpty()) stampBtn.setText("Checking…");
+                    StampContext context = new StampContext(StampContext.newNonce(), currentImageName(), imgHashForCheck);
+                    java.util.concurrent.CompletionStage<java.util.List<StampEvidence>> joinedStage = sections.isEmpty()
+                        ? java.util.concurrent.CompletableFuture.completedFuture(java.util.List.of())
+                        : StampSections.check(sections, context);
+                    joinedStage.whenComplete((joined, err) ->
+                        javafx.application.Platform.runLater(() -> {
+                            checking.set(false);
+                            stampBtn.setText("Stamp");
+                            updateOk.run();
+                            if (err != null || !dialog.isShowing()) return;
+                            proofs.clear();
+                            proofs.addAll(joined);
+                            checked[0] = true;
+                            stampBtn.fire();
+                        }));
+                }));
             });
         }
 
@@ -413,6 +496,7 @@ public class ValidationStamper {
         dialog.setResultConverter(btn -> {
             if (btn != ButtonType.OK) return null;
             lastEvidence = java.util.List.copyOf(proofs);
+            lastSealing = sealing[0];
             String sel = statusBox.getValue();
             int idx = 1;
             for (int i = 0; i < STATUS_LABELS.length; i++)
@@ -460,6 +544,15 @@ public class ValidationStamper {
         } finally {
             if (current == dialog) current = null;
         }
+    }
+
+    /** What went wrong while preparing the encryption, as one sentence. */
+    static String reason(Throwable t) {
+        Throwable c = t;
+        while ((c instanceof java.util.concurrent.CompletionException || c instanceof java.util.concurrent.ExecutionException)
+                && c.getCause() != null) c = c.getCause();
+        String m = c == null ? null : c.getMessage();
+        return m == null || m.isBlank() ? "the encryption could not be prepared" : m;
     }
 
     /** The image open in QuPath, as it names it; null when there is none or QuPath is not up. */
