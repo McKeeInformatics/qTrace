@@ -416,19 +416,39 @@ public class QTraceConfig {
 
     public void save() {
         try {
-            Files.createDirectories(CONFIG_FILE.getParent());
-            Files.writeString(CONFIG_FILE, GSON.toJson(this));
-        } catch (IOException ignored) {}
+            saveTo(CONFIG_FILE);
+        } catch (IOException e) {
+            System.err.println("[qTrace] settings not saved: " + e.getMessage());
+        }
+    }
+
+    /** Replaced whole or not at all: an interrupted save never leaves a cut file that loses the licence path. */
+    void saveTo(Path file) throws IOException {
+        AtomicFiles.writeString(file, GSON.toJson(this));
     }
 
     private static QTraceConfig load() {
+        return loadFrom(CONFIG_FILE);
+    }
+
+    /**
+     * The settings in {@code file}, or the defaults. A file that can't be read is set aside first
+     * ({@code config.json.unreadable-<date>}): the next save would otherwise write the defaults over it.
+     */
+    static QTraceConfig loadFrom(Path file) {
+        if (!Files.exists(file)) return new QTraceConfig();
         try {
-            if (Files.exists(CONFIG_FILE)) {
-                String json = Files.readString(CONFIG_FILE);
-                QTraceConfig cfg = GSON.fromJson(json, QTraceConfig.class);
-                if (cfg != null) return cfg;
-            }
-        } catch (Exception ignored) {}
+            QTraceConfig cfg = GSON.fromJson(Files.readString(file), QTraceConfig.class);
+            if (cfg != null) return cfg;
+        } catch (Exception unreadable) {
+            // set aside below
+        }
+        try {
+            Path kept = AtomicFiles.setAside(file);
+            System.err.println("[qTrace] " + file + " could not be read: kept as " + kept.getFileName() + ", defaults used");
+        } catch (IOException e) {
+            System.err.println("[qTrace] " + file + " could not be read nor set aside: " + e.getMessage());
+        }
         return new QTraceConfig();
     }
 

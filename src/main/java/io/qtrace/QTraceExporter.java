@@ -135,18 +135,8 @@ public class QTraceExporter {
         Path project = QTraceConfig.currentProjectDir();
         gitParent = project != null ? new ProjectHistory(project).lastCommitTouching(outFile) : null;
 
-        JsonObject root;
-        if (Files.exists(outFile)) {
-            try {
-                root = JsonParser.parseString(Files.readString(outFile)).getAsJsonObject();
-                if (!root.has("sessions") || !root.get("sessions").isJsonArray())
-                    root = buildFreshRoot(imageData);
-            } catch (Exception e) {
-                root = buildFreshRoot(imageData);
-            }
-        } else {
-            root = buildFreshRoot(imageData);
-        }
+        JsonObject root = readExisting(outFile);
+        if (root == null) root = buildFreshRoot(imageData);
 
         completeImageHash(root, logger.getImageHash());
         pendingViews.clear();
@@ -167,7 +157,7 @@ public class QTraceExporter {
             root.addProperty("status",       stamp.statusLabel());
         }
 
-        Files.writeString(outFile, GSON.toJson(root));
+        AtomicFiles.writeString(outFile, GSON.toJson(root));
         writeViews(DisplayView.dirFor(outputDir), session);
         return outFile;
     }
@@ -183,6 +173,26 @@ public class QTraceExporter {
             }
         }
         pendingViews.clear();
+    }
+
+    /**
+     * The record a commit extends: the image's .qtrace as it is on disk, or null when there is none to extend.
+     * One that can't be read (cut short by an interrupted write, damaged, not a record) is set aside with its
+     * bytes, never written over, and the activity log says where it went: the history stays recoverable.
+     */
+    static JsonObject readExisting(Path outFile) throws IOException {
+        if (!Files.exists(outFile)) return null;
+        try {
+            JsonObject root = JsonParser.parseString(Files.readString(outFile)).getAsJsonObject();
+            if (root.has("sessions") && root.get("sessions").isJsonArray()) return root;
+        } catch (Exception unreadable) {
+            // set aside below
+        }
+        Path kept = AtomicFiles.setAside(outFile);
+        String message = QTraceI18n.f("export.unreadableSetAside", outFile.getFileName(), kept.getFileName());
+        System.err.println("[qTrace] " + message);
+        ActivityLog.add(message);
+        return null;
     }
 
     /**
@@ -229,7 +239,7 @@ public class QTraceExporter {
             manifest.add(entry);
 
             lastSession.add("external_files", manifest);
-            Files.writeString(qtraceFile, GSON.toJson(root));
+            AtomicFiles.writeString(qtraceFile, GSON.toJson(root));
         } catch (Exception ignored) {
             // Best-effort — the .qtrace itself was already written successfully.
         }

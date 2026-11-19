@@ -80,8 +80,7 @@ public final class ModuleNews {
             new TreeMap<>(seen).forEach(versions::addProperty);
             JsonObject o = new JsonObject();
             o.add("seen", versions);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, o.toString());
+            AtomicFiles.writeString(file, o.toString());
         } catch (Exception ignored) {}
     }
 
