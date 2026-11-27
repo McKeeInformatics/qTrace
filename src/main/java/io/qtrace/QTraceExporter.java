@@ -21,6 +21,7 @@ package io.qtrace;
 
 import com.google.gson.*;
 import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.PixelCalibration;
 import qupath.lib.io.GsonTools;
 import qupath.lib.objects.PathObject;
 import qupath.lib.plugins.workflow.WorkflowStep;
@@ -44,11 +45,14 @@ import java.util.stream.Collectors;
  * Structure:
  *   root.qtrace_format = "2.0"
  *   root.image         — written once on first export, never overwritten
+ *                        (its pixel_calibration = the pixel size at that first export)
  *   root.sessions[]    — one entry appended per export
  *
  * Each session captures the full provenance for that user/machine/timestamp:
  *   steps, alignment, pixel_classifiers, cell_intensity_classifications,
- *   annotations (with per-author breakdown), validation stamp, git hash.
+ *   annotations (with per-author breakdown), validation stamp, git hash,
+ *   and image_calibration: the pixel size in force at that export (QuPath lets it be
+ *   changed by hand, and every µm measurement after the change depends on it).
  */
 public class QTraceExporter {
 
@@ -287,6 +291,7 @@ public class QTraceExporter {
         image.addProperty("width",    imageData.getServer().getWidth());
         image.addProperty("height",   imageData.getServer().getHeight());
         image.addProperty("channels", imageData.getServer().nChannels());
+        image.add("pixel_calibration", pixelCalibrationOf(imageData));
         var uris = imageData.getServer().getURIs();
         if (!uris.isEmpty()) image.addProperty("uri", uris.iterator().next().toString());
         root.add("image", image);
@@ -314,6 +319,7 @@ public class QTraceExporter {
         } catch (Exception ignored) {
             session.addProperty("qupath_version", "(unknown)");
         }
+        session.add("image_calibration", pixelCalibrationOf(imageData));
 
         // Validation stamp
         if (stamp != null) {
@@ -1020,6 +1026,30 @@ public class QTraceExporter {
             } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    /** The image's pixel size and magnification as QuPath holds them now (Image tab). */
+    private static JsonObject pixelCalibrationOf(ImageData<BufferedImage> imageData) {
+        var server = imageData.getServer();
+        return pixelCalibration(server.getPixelCalibration(), server.getMetadata().getMagnification());
+    }
+
+    /**
+     * Pixel size block. {@code calibrated} false = the image has no size in µm (QuPath shows
+     * "px"): no size is written then, never a guessed one. An unknown magnification or z spacing
+     * is left out rather than written as NaN.
+     */
+    static JsonObject pixelCalibration(PixelCalibration cal, double magnification) {
+        JsonObject c = new JsonObject();
+        boolean calibrated = cal != null && cal.hasPixelSizeMicrons();
+        c.addProperty("calibrated", calibrated);
+        if (calibrated) {
+            c.addProperty("pixel_width_um",  cal.getPixelWidthMicrons());
+            c.addProperty("pixel_height_um", cal.getPixelHeightMicrons());
+        }
+        if (cal != null && cal.hasZSpacingMicrons()) c.addProperty("z_spacing_um", cal.getZSpacingMicrons());
+        if (Double.isFinite(magnification) && magnification > 0) c.addProperty("magnification", magnification);
+        return c;
     }
 
     /** Session {@code git} block — the commit this session extends — or null when there is none. */
