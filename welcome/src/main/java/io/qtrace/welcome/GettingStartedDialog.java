@@ -113,7 +113,7 @@ final class GettingStartedDialog {
             if (checked.size() < 2) return;
             Platform.runLater(() -> network.setText(down.isEmpty()
                 ? "✓ Connection OK."
-                : "⚠ Cannot reach " + String.join(" and ", new TreeSet<>(down)) + ". If your institution uses a proxy "
+                : "⚠ Cannot reach " + String.join(" and ", new TreeSet<>(down)) + ". If your organization uses a proxy "
                   + "or a firewall, ask your IT team to allow qtrace.ca and github.com."));
         });
     }

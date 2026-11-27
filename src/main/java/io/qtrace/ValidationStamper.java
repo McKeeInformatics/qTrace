@@ -174,7 +174,7 @@ public class ValidationStamper {
             );
             validatorField.setTooltip(new javafx.scene.control.Tooltip(
                 "Identity locked — certified by your qTrace identity certificate.\n"
-              + "Institution: " + activeLicense.institution() + "\n"
+              + "Organization: " + activeLicense.institution() + "\n"
               + "Valid until: " + activeLicense.expiresAtFormatted()
             ));
         } else if (identity.locked()) {
