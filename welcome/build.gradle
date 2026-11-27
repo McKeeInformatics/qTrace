@@ -36,12 +36,12 @@ dependencies {
     compileOnly fileTree('../build/libs') { include "qtrace-core-${coreVersion}.jar" }
     compileOnly "io.github.qupath:qupath-gui-fx:${qupathVersion}"
     compileOnly "io.github.qupath:qupath-core:${qupathVersion}"
-    compileOnly 'com.google.code.gson:gson:2.10.1'
-    compileOnly 'org.slf4j:slf4j-api:2.0.9'
+    compileOnly 'com.google.code.gson:gson:2.15.0'
+    compileOnly 'org.slf4j:slf4j-api:2.0.20'
 
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.1'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'com.google.code.gson:gson:2.15.0'
     // Provisioner.OpenModule, the record Getting started's content is built from.
     testImplementation fileTree('../build/libs') { include "qtrace-core-${coreVersion}.jar" }
 }
