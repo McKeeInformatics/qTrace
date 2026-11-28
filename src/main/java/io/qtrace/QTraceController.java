@@ -248,6 +248,7 @@ public class QTraceController {
         if (current != null) attachImage(current);
         attachViewerListener();
         installExitHooks();
+        ObjectClassifierTraining.install();   // the object classifier dialog's training count, from its log
     }
 
     // ── Live draft: autosave, unstamped sessions, crash recovery ────────────

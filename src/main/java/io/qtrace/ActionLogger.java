@@ -2873,9 +2873,18 @@ public class ActionLogger implements WorkflowListener {
         if (restored && foundInProject) rec.addProperty("found_in_project", true);
         if (restored && restore.replaced() != null) rec.addProperty("replaced_project_file", restore.replaced());
         byte[] previous = lastObjectClassifierRaw.put(name, raw);
-        if (!restored && previous != null && ObjectClassifierFiles.sameRule(previous, raw))
+        boolean sameRule = !restored && previous != null && ObjectClassifierFiles.sameRule(previous, raw);
+        if (sameRule)
             for (JsonObject known : knownObjectClassifiers)
-                if (name.equals(known.get("name").getAsString())) ObjectClassifierFiles.keepSaveTime(rec, known);
+                if (name.equals(known.get("name").getAsString())) {
+                    ObjectClassifierFiles.keepSaveTime(rec, known);
+                    if (known.has("training")) rec.add("training", known.get("training").deepCopy());   // Save then Apply: same training
+                }
+        // How many objects the dialog trained it on (its log line): only for a classifier the user saved
+        if (!restored && !sameRule) {
+            JsonObject training = ObjectClassifierTraining.take(rec);
+            if (training != null) rec.add("training", training);
+        }
         knownObjectClassifiers.removeIf(o -> name.equals(o.get("name").getAsString()));
         knownObjectClassifiers.add(rec);
         notifyChanged();
@@ -3362,7 +3371,7 @@ public class ActionLogger implements WorkflowListener {
 
     // ── Classifier JSON parser ───────────────────────────────────────────────
 
-    private record ClassifierMeta(String type, String outputType, double resolutionUm,
+    record ClassifierMeta(String type, String outputType, double resolutionUm,
                                    JsonArray features, JsonArray channels, JsonArray scales,
                                    JsonArray classes, String localNormType, double localNormScale,
                                    JsonObject advancedParams) {}
@@ -3380,7 +3389,7 @@ public class ActionLogger implements WorkflowListener {
         boolean normDone       = false;
     }
 
-    private static ClassifierMeta parseClassifierMeta(String json) {
+    static ClassifierMeta parseClassifierMeta(String json) {
         String          type       = "Unknown";
         String          outputType = "Classification";
         double          resUm      = 0.0;
@@ -3445,6 +3454,10 @@ public class ActionLogger implements WorkflowListener {
             }
 
         } catch (Exception ignored) {}
+        // A thresholder ("Create thresholder") has no model and no outputChannels: its type is its rule, its classes
+        // are its classificationLabels.
+        if (PixelClassifierRule.threshold(json) != null) type = "Threshold";
+        if (classes.isEmpty()) classes = PixelClassifierRule.classes(json);
         JsonObject adv = new JsonObject();
         try { adv = extractAdvancedParams(JsonParser.parseString(json).getAsJsonObject()); }
         catch (Exception ignored) {}

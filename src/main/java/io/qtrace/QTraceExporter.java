@@ -21,6 +21,7 @@ package io.qtrace;
 
 import com.google.gson.*;
 import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageChannel;
 import qupath.lib.images.servers.PixelCalibration;
 import qupath.lib.io.GsonTools;
 import qupath.lib.objects.PathObject;
@@ -45,14 +46,16 @@ import java.util.stream.Collectors;
  * Structure:
  *   root.qtrace_format = "2.0"
  *   root.image         — written once on first export, never overwritten
- *                        (its pixel_calibration = the pixel size at that first export)
+ *                        (its pixel_calibration = the pixel size at that first export,
+ *                        its channel_list = the image's channels by name at that first export)
  *   root.sessions[]    — one entry appended per export
  *
  * Each session captures the full provenance for that user/machine/timestamp:
  *   steps, alignment, pixel_classifiers, cell_intensity_classifications,
  *   annotations (with per-author breakdown), validation stamp, git hash,
  *   and image_calibration: the pixel size in force at that export (QuPath lets it be
- *   changed by hand, and every µm measurement after the change depends on it).
+ *   changed by hand, and every µm measurement after the change depends on it),
+ *   and image_channels: the image's channels as named at that export (the Image tab renames them).
  */
 public class QTraceExporter {
 
@@ -292,6 +295,7 @@ public class QTraceExporter {
         image.addProperty("height",   imageData.getServer().getHeight());
         image.addProperty("channels", imageData.getServer().nChannels());
         image.add("pixel_calibration", pixelCalibrationOf(imageData));
+        image.add("channel_list", channelList(imageData.getServer().getMetadata().getChannels()));
         var uris = imageData.getServer().getURIs();
         if (!uris.isEmpty()) image.addProperty("uri", uris.iterator().next().toString());
         root.add("image", image);
@@ -320,6 +324,7 @@ public class QTraceExporter {
             session.addProperty("qupath_version", "(unknown)");
         }
         session.add("image_calibration", pixelCalibrationOf(imageData));
+        session.add("image_channels", channelList(imageData.getServer().getMetadata().getChannels()));
 
         // Validation stamp
         if (stamp != null) {
@@ -659,6 +664,8 @@ public class QTraceExporter {
         co.add("advanced_params",                   clf.advancedParams);
         co.add("classes",                           clf.classes);
         co.addProperty("n_training_regions",      clf.trainingAnnotationIds.size());
+        JsonObject threshold = PixelClassifierRule.threshold(clf.jsonContent);   // a thresholder: its value, channel, smoothing
+        if (threshold != null) co.add("threshold", threshold);
         JsonArray trainingImagesArr = new JsonArray();
         clf.trainingImages.forEach(trainingImagesArr::add);
         co.add("training_images",                 trainingImagesArr);
@@ -1026,6 +1033,23 @@ public class QTraceExporter {
             } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    /**
+     * The image's channels in order, each {@code {name, color?}} ({@code #rrggbb}): the names carry the markers
+     * ("FITC (pan-cytokeratin)") when the lab named them so. An RGB brightfield image lists Red, Green, Blue.
+     */
+    static JsonArray channelList(java.util.List<ImageChannel> channels) {
+        JsonArray arr = new JsonArray();
+        if (channels == null) return arr;
+        for (ImageChannel ch : channels) {
+            JsonObject c = new JsonObject();
+            c.addProperty("name", ch.getName());
+            Integer rgb = ch.getColor();
+            if (rgb != null) c.addProperty("color", String.format(java.util.Locale.ROOT, "#%06x", rgb & 0xFFFFFF));
+            arr.add(c);
+        }
+        return arr;
     }
 
     /** The image's pixel size and magnification as QuPath holds them now (Image tab). */
