@@ -429,6 +429,19 @@ public class ActionLogger implements WorkflowListener {
     public boolean isCapturePaused() { return pauses.isPaused(); }
 
     /**
+     * QuPath is starting: capture runs (Settings › Autosave, "Start recording automatically",
+     * on by default) or qTrace opens paused - the same declared pause as one made by hand, which
+     * every session opened meanwhile declares, until the record button resumes it.
+     */
+    public void applyStartupSetting(boolean recordAtStartup) {
+        if (recordAtStartup || pauses.isPaused()) return;
+        pauses.pause(Instant.now());
+        ActivityLog.add("Capture paused at startup (Settings › Autosave: start recording automatically is off) - click the record button to resume.");
+        CaptureEvents.captured(CaptureEvents.PAUSE, "Capture paused at startup", null);
+        if (panel != null) panel.setRecordingActive(false);
+    }
+
+    /**
      * Pauses capture (nothing done meanwhile is recorded; it is counted and the record declares
      * the pause) or resumes it. FX thread.
      */

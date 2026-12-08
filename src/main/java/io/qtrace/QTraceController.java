@@ -237,6 +237,8 @@ public class QTraceController {
         ActivityLog.add("[QTrace " + VERSION + "] Initialized.");
         // Logger starts immediately — panel-less; its lines are kept by ActivityLog until the panel opens
         this.logger = new ActionLogger(qupath, null);
+        // Settings › Autosave: recording from the start (default), or opened paused until the record button.
+        logger.applyStartupSetting(QTraceConfig.get().isRecordAtStartup());
         // Upload availability depends on the image SHA-256, computed asynchronously;
         // re-check once it's ready instead of leaving the button stuck disabled.
         logger.setOnHashReady(this::refreshPushAvailability);

@@ -106,6 +106,8 @@ public class QTraceConfig {
     private java.util.List<String> miniPanelTools;
     // Panel: opened when QuPath starts — null = yes (on by default)
     private Boolean showPanelAtStartup;
+    // Capture: recording when QuPath opens - null = yes; false = qTrace opens paused (Settings › Autosave)
+    private Boolean recordAtStartup;
     private Boolean showModuleNewsAtStartup;
     // Settings › Appearance: "dark" (null) | "light" | "auto" (follows QuPath)
     private String  theme;
@@ -333,6 +335,9 @@ public class QTraceConfig {
     public java.util.List<String> getMiniPanelTools()            { return miniPanelTools; }
     public void    setMiniPanelTools(java.util.List<String> t)   { this.miniPanelTools = t; }
     public boolean isShowPanelAtStartup()                { return showPanelAtStartup == null || showPanelAtStartup; }
+    /** Capture runs as soon as QuPath opens (default), or qTrace opens paused until the record button resumes it. */
+    public boolean isRecordAtStartup()                   { return recordAtStartup == null || recordAtStartup; }
+    public void    setRecordAtStartup(boolean b)         { this.recordAtStartup = b; }
     public void    setShowPanelAtStartup(boolean b)      { this.showPanelAtStartup = b; }
     public String  getTheme()                            { return Theme.Mode.parse(theme).id(); }
     public void    setTheme(String t)                    { this.theme = Theme.Mode.parse(t).id(); }

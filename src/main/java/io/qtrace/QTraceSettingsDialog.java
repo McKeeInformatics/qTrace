@@ -300,6 +300,14 @@ public class QTraceSettingsDialog {
         licenseGrid.add(btnGetLicense,   3, 0);
         licenseGrid.add(licenseStatusLbl, 1, 1, 3, 1);
 
+        // ── Capture at startup: recording from the start, or opened paused ──────
+        CheckBox chkRecordAtStartup = new CheckBox(QTraceI18n.t("settings.record.startup"));
+        chkRecordAtStartup.setId("record-startup-checkbox"); // looked up by the screenshot harness
+        chkRecordAtStartup.setSelected(cfg.isRecordAtStartup());
+        Theme.text(chkRecordAtStartup, TEXT_SUB);
+        chkRecordAtStartup.setWrapText(true);
+        chkRecordAtStartup.setTooltip(hintTooltip(QTraceI18n.t("settings.record.startup.hint")));
+
         // ── Detection correction prompting ──────────────────────────────────────
         CheckBox chkDetectionNote = new CheckBox(
             "Prompt for a note when detections or annotations are manually deleted (or detections split)");
@@ -491,7 +499,9 @@ public class QTraceSettingsDialog {
                 spInterval.getValueFactory().setValue(p.intervalS());
                 chkKeyOnly.setSelected(p.largeKeyStepsOnly());
             }
-            consequences.setText(on ? snapshotConsequences(p) : QTraceI18n.t("settings.snapshot.off"));
+            // Opened paused: nothing is captured until the record button - said first, it changes everything below.
+            String paused = chkRecordAtStartup.isSelected() ? "" : QTraceI18n.t("settings.snapshot.c.startPaused") + "\n\n";
+            consequences.setText(paused + (on ? snapshotConsequences(p) : QTraceI18n.t("settings.snapshot.off")));
         };
         // The user's custom values, kept across an Auto ↔ Custom round trip (Auto shows its own).
         int[] customValues = {cfg.getSnapshotLargeThresholdMb(), cfg.getSnapshotLargeIntervalSec(),
@@ -503,6 +513,7 @@ public class QTraceSettingsDialog {
             customValues[2] = chkKeyOnly.isSelected() ? 1 : 0;
         };
         chkAutosave.setOnAction(e -> refreshSnapshot.run());
+        chkRecordAtStartup.setOnAction(e -> refreshSnapshot.run());
         spThreshold.valueProperty().addListener((o, a, b) -> { recordCustom.run(); refreshSnapshot.run(); });
         spInterval.valueProperty().addListener((o, a, b) -> { recordCustom.run(); refreshSnapshot.run(); });
         chkKeyOnly.setOnAction(e -> { recordCustom.run(); refreshSnapshot.run(); });
@@ -519,7 +530,7 @@ public class QTraceSettingsDialog {
         refreshSnapshot.run();
 
         VBox autosaveBox = new VBox(10,
-            chkAutosave,
+            chkRecordAtStartup, chkAutosave,
             subTitle(QTraceI18n.t("settings.snapshot.title")),
             snapIntro, rbAuto, rbCustom, snapGrid,
             subTitle(QTraceI18n.t("settings.snapshot.consequences")),
@@ -541,6 +552,7 @@ public class QTraceSettingsDialog {
             tfValidator.clear();
             tfLicense.clear();
             updateLicenseStatus(licenseStatusLbl, "", tfValidator, tfEmail);
+            chkRecordAtStartup.setSelected(true);
             chkDetectionNote.setSelected(true);
             chkUnstampedReminder.setSelected(true);
             chkHideSkipped.setSelected(true);
@@ -576,6 +588,7 @@ public class QTraceSettingsDialog {
             cfg.setLicensePath(tfLicense.getText());
             cfg.setReportConfirmBeforeSend(chkReportConfirm.isSelected());
             if (langBox.getValue() != null) cfg.setReportLanguage(langBox.getValue());
+            cfg.setRecordAtStartup(chkRecordAtStartup.isSelected());
             cfg.setPromptDetectionNote(chkDetectionNote.isSelected());
             cfg.setPromptUnstampedReminder(chkUnstampedReminder.isSelected());
             cfg.setHideSkippedReplaySteps(chkHideSkipped.isSelected());
