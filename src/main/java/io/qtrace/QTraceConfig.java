@@ -129,6 +129,9 @@ public class QTraceConfig {
 
     private QTraceConfig() {}
 
+    /** What a fresh install has: every setting at its default, never read from or written to disk. */
+    static QTraceConfig defaults() { return new QTraceConfig(); }
+
     public static QTraceConfig get() {
         if (instance == null) {
             synchronized (QTraceConfig.class) {

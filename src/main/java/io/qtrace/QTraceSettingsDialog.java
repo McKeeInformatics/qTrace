@@ -76,10 +76,12 @@ public class QTraceSettingsDialog {
         dlg.initOwner(owner);
         // Not modal: the panel button that opened Settings must stay clickable to close it again.
         dlg.initModality(Modality.NONE);
-        dlg.setTitle("QTrace — Settings");
+        dlg.setTitle("QTrace - Settings");
         dlg.setResizable(false);
 
         QTraceConfig cfg = QTraceConfig.get();
+        // Every control is filled through it: at opening from cfg, on Reset all to default from a fresh install.
+        SettingsFill fill = new SettingsFill();
 
         // ── Path rows ──────────────────────────────────────────────────────────
         TextField tfExport      = pathField(cfg.rawExportDir());
@@ -119,13 +121,13 @@ public class QTraceSettingsDialog {
 
         // ── Project Folder mode — overrides all paths above with <project>/qTrace/ ──────────
         CheckBox chkProjectFolder = new CheckBox("Use Project Folder");
-        chkProjectFolder.setSelected(cfg.isUseProjectFolder());
+        fill.add(cfg, c -> chkProjectFolder.setSelected(c.isUseProjectFolder()));
         Theme.text(chkProjectFolder, TEXT_SUB);
 
         Label projectFolderHint = new Label(
-            "When enabled (default), qTrace stores its output under <project folder>/qTrace/ — "
-          + "with trace/, geoJson/, logs/ and gitTrack/ subfolders, created automatically on Save "
-          + "or on Stamp — instead of the paths below, which become read-only. Falls back to the "
+            "When enabled (default), qTrace stores its output under <project folder>/qTrace/ "
+          + "(trace/, geoJson/, logs/ and gitTrack/ subfolders, created automatically on Save "
+          + "or on Stamp) instead of the paths below, which become read-only. Falls back to the "
           + "paths below when no QuPath project is open.");
         Theme.text(projectFolderHint, TEXT_MUTED);
         projectFolderHint.setFont(Font.font("System", 10));
@@ -187,7 +189,7 @@ public class QTraceSettingsDialog {
         // ── Validator section ──────────────────────────────────────────────────
         TextField tfValidator = new TextField(cfg.getValidatorName());
         tfValidator.setId("settings-validator-field"); // looked up by the screenshot harness — see ScreenshotHarness
-        tfValidator.setPromptText("e.g. Dr. Lastname  —  leave blank to enter each time");
+        tfValidator.setPromptText("e.g. Dr. Lastname (leave blank to enter each time)");
         tfValidator.setPrefHeight(30);
         tfValidator.setStyle(
             "-fx-background-color: " + BG_SURFACE + ";"
@@ -215,7 +217,7 @@ public class QTraceSettingsDialog {
         Theme.text(emailLbl, TEXT_SUB);
         emailLbl.setFont(Font.font("System", FontWeight.NORMAL, 12));
         TextField tfEmail = new TextField();
-        tfEmail.setPromptText("—");
+        tfEmail.setPromptText("-");
         tfEmail.setPrefHeight(30);
         tfEmail.setEditable(false);
         tfEmail.setDisable(true);
@@ -303,7 +305,7 @@ public class QTraceSettingsDialog {
         // ── Capture at startup: recording from the start, or opened paused ──────
         CheckBox chkRecordAtStartup = new CheckBox(QTraceI18n.t("settings.record.startup"));
         chkRecordAtStartup.setId("record-startup-checkbox"); // looked up by the screenshot harness
-        chkRecordAtStartup.setSelected(cfg.isRecordAtStartup());
+        fill.add(cfg, c -> chkRecordAtStartup.setSelected(c.isRecordAtStartup()));
         Theme.text(chkRecordAtStartup, TEXT_SUB);
         chkRecordAtStartup.setWrapText(true);
         chkRecordAtStartup.setTooltip(hintTooltip(QTraceI18n.t("settings.record.startup.hint")));
@@ -311,7 +313,7 @@ public class QTraceSettingsDialog {
         // ── Detection correction prompting ──────────────────────────────────────
         CheckBox chkDetectionNote = new CheckBox(
             "Prompt for a note when detections or annotations are manually deleted (or detections split)");
-        chkDetectionNote.setSelected(cfg.isPromptDetectionNote());
+        fill.add(cfg, c -> chkDetectionNote.setSelected(c.isPromptDetectionNote()));
         Theme.text(chkDetectionNote, TEXT_SUB);
         chkDetectionNote.setWrapText(true);
         chkDetectionNote.setTooltip(hintTooltip(
@@ -320,35 +322,35 @@ public class QTraceSettingsDialog {
 
         CheckBox chkUnstampedReminder = new CheckBox(
             "Prompt for a note if modifications not stamped has been detected when you are closing an image");
-        chkUnstampedReminder.setSelected(cfg.isPromptUnstampedReminder());
+        fill.add(cfg, c -> chkUnstampedReminder.setSelected(c.isPromptUnstampedReminder()));
         Theme.text(chkUnstampedReminder, TEXT_SUB);
         chkUnstampedReminder.setWrapText(true);
         chkUnstampedReminder.setTooltip(hintTooltip(
             "When disabled, closing or switching away from an image with unstamped modifications "
-          + "happens silently — no prompt. With autosave on, the work is still kept as an unstamped session."));
+          + "happens silently, with no prompt. With autosave on, the work is still kept as an unstamped session."));
 
         CheckBox chkHideSkipped = new CheckBox(QTraceI18n.t("settings.replay.hideskipped"));
-        chkHideSkipped.setSelected(cfg.isHideSkippedReplaySteps());
+        fill.add(cfg, c -> chkHideSkipped.setSelected(c.isHideSkippedReplaySteps()));
         Theme.text(chkHideSkipped, TEXT_SUB);
         chkHideSkipped.setWrapText(true);
         chkHideSkipped.setTooltip(hintTooltip(QTraceI18n.t("settings.replay.hideskipped.hint")));
 
         CheckBox chkAutosave = new CheckBox(QTraceI18n.t("settings.autosave"));
-        chkAutosave.setSelected(cfg.isAutosaveEnabled());
+        fill.add(cfg, c -> chkAutosave.setSelected(c.isAutosaveEnabled()));
         Theme.text(chkAutosave, TEXT_SUB);
         chkAutosave.setWrapText(true);
         chkAutosave.setTooltip(hintTooltip(QTraceI18n.t("settings.autosave.hint")));
 
         CheckBox chkPanelAtStartup = new CheckBox(QTraceI18n.t("settings.panel.startup"));
         chkPanelAtStartup.setId("panel-startup-checkbox"); // looked up by the screenshot harness
-        chkPanelAtStartup.setSelected(cfg.isShowPanelAtStartup());
+        fill.add(cfg, c -> chkPanelAtStartup.setSelected(c.isShowPanelAtStartup()));
         Theme.text(chkPanelAtStartup, TEXT_SUB);
         chkPanelAtStartup.setWrapText(true);
         chkPanelAtStartup.setTooltip(hintTooltip(QTraceI18n.t("settings.panel.startup.hint")));
 
         CheckBox chkModuleNews = new CheckBox(QTraceI18n.t("settings.modulenews.startup"));
         chkModuleNews.setId("module-news-checkbox"); // looked up by the screenshot harness
-        chkModuleNews.setSelected(cfg.isShowModuleNewsAtStartup());
+        fill.add(cfg, c -> chkModuleNews.setSelected(c.isShowModuleNewsAtStartup()));
         Theme.text(chkModuleNews, TEXT_SUB);
         chkModuleNews.setWrapText(true);
         chkModuleNews.setTooltip(hintTooltip(QTraceI18n.t("settings.modulenews.startup.hint")));
@@ -368,13 +370,14 @@ public class QTraceSettingsDialog {
             Theme.text(rb, TEXT_SUB);
             rb.setWrapText(true);
             rb.setTooltip(hintTooltip(QTraceI18n.t("settings.theme." + themeModes[i] + ".hint")));
-            rb.setSelected(themeModes[i].equals(cfg.getTheme()));
+            String themeMode = themeModes[i];
+            fill.add(cfg, c -> rb.setSelected(themeMode.equals(c.getTheme())));
             themeButtons[i] = rb;
         }
 
         // ── Security (activity report) — folded into Preferences ────────────────
         CheckBox chkReportConfirm = new CheckBox(QTraceI18n.t("settings.security.confirm"));
-        chkReportConfirm.setSelected(cfg.isReportConfirmBeforeSend());
+        fill.add(cfg, c -> chkReportConfirm.setSelected(c.isReportConfirmBeforeSend()));
         Theme.text(chkReportConfirm, TEXT_SUB);
         chkReportConfirm.setWrapText(true);
         chkReportConfirm.setTooltip(hintTooltip(QTraceI18n.t("settings.security.confirm.hint")));
@@ -397,7 +400,7 @@ public class QTraceSettingsDialog {
             @Override public String toString(String code) { return code == null ? "" : ReportLanguages.label(code); }
             @Override public String fromString(String s) { return s; }
         });
-        langBox.setValue(cfg.getReportLanguage());
+        fill.add(cfg, c -> langBox.setValue(c.getReportLanguage()));
         HBox langRow = new HBox(8, langLabel, langBox);
         langRow.setAlignment(Pos.CENTER_LEFT);
 
@@ -416,7 +419,8 @@ public class QTraceSettingsDialog {
             Theme.text(rb, TEXT_SUB);
             rb.setWrapText(true);
             rb.setTooltip(hintTooltip(QTraceI18n.t("settings.uploadlogs." + upLogsModes[i] + ".hint")));
-            rb.setSelected(upLogsModes[i].equals(cfg.getUploadReplayLogs()));
+            String upLogsMode = upLogsModes[i];
+            fill.add(cfg, c -> rb.setSelected(upLogsMode.equals(c.getUploadReplayLogs())));
             upLogsButtons[i] = rb;
         }
 
@@ -443,7 +447,7 @@ public class QTraceSettingsDialog {
             Theme.text(rb, TEXT_SUB);
             rb.setWrapText(true);
         }
-        (cfg.isSnapshotCustom() ? rbCustom : rbAuto).setSelected(true);
+        fill.add(cfg, c -> (c.isSnapshotCustom() ? rbCustom : rbAuto).setSelected(true));
 
         Spinner<Integer> spThreshold = new Spinner<>(io.qtrace.draft.SnapshotPolicy.MIN_THRESHOLD_MB,
             io.qtrace.draft.SnapshotPolicy.MAX_THRESHOLD_MB, cfg.getSnapshotLargeThresholdMb(), 10);
@@ -456,7 +460,7 @@ public class QTraceSettingsDialog {
             sp.focusedProperty().addListener((o, was, now) -> { if (!now) sp.increment(0); });
         }
         CheckBox chkKeyOnly = new CheckBox(QTraceI18n.t("settings.snapshot.keyOnly"));
-        chkKeyOnly.setSelected(cfg.isSnapshotLargeKeyStepsOnly());
+        fill.add(cfg, c -> chkKeyOnly.setSelected(c.isSnapshotLargeKeyStepsOnly()));
         Theme.text(chkKeyOnly, TEXT_SUB);
         chkKeyOnly.setWrapText(true);
         chkKeyOnly.setTooltip(hintTooltip(QTraceI18n.t("settings.snapshot.keyOnly.hint")));
@@ -547,17 +551,11 @@ public class QTraceSettingsDialog {
         Button btnOk     = solidButton("Save",                BLUE);
 
         btnReset.setOnAction(e -> {
-            chkProjectFolder.setSelected(true);
+            fill.defaults();   // every box, choice and radio of every section
             refreshPathFields.run();
             tfValidator.clear();
             tfLicense.clear();
             updateLicenseStatus(licenseStatusLbl, "", tfValidator, tfEmail);
-            chkRecordAtStartup.setSelected(true);
-            chkDetectionNote.setSelected(true);
-            chkUnstampedReminder.setSelected(true);
-            chkHideSkipped.setSelected(true);
-            chkAutosave.setSelected(true);
-            rbAuto.setSelected(true);
             customValues[0] = io.qtrace.draft.SnapshotPolicy.DEFAULT_THRESHOLD_MB;
             customValues[1] = io.qtrace.draft.SnapshotPolicy.DEFAULT_INTERVAL_S;
             customValues[2] = 0;
@@ -717,6 +715,9 @@ public class QTraceSettingsDialog {
         java.util.function.Consumer<NavEntry> selectEntry = entry -> {
             headerLbl.setText(entry.title());
             scrollPane.setContent(entry.page());
+            // No control of the page looks chosen when it opens (JavaFX would focus its first box,
+            // ring and all); Tab still walks into the page, with the focus ring then.
+            centerBox.requestFocus();
             for (NavEntry other : entries) {
                 boolean selected = other == entry;
                 Theme.text(other.navLabel(), selected ? TEXT_MAIN : TEXT_SUB);
@@ -746,6 +747,7 @@ public class QTraceSettingsDialog {
         dlg.setOnHidden(e -> { if (current == dlg) current = null; });
         // show(), not showAndWait(): a non-modal window must not hold a nested event loop that
         // would delay whatever another dialog opened meanwhile is waiting to do.
+        dlg.setOnShown(e -> centerBox.requestFocus());
         dlg.show();
     }
 
@@ -759,7 +761,7 @@ public class QTraceSettingsDialog {
         Button browse = flatButton("Browse…", TEXT_MUTED);
         browse.setOnAction(e -> {
             DirectoryChooser dc = new DirectoryChooser();
-            dc.setTitle("Select folder — " + label);
+            dc.setTitle("Select folder - " + label);
             String current = field.getText().strip();
             if (!current.isEmpty()) {
                 File dir = new File(current);
@@ -849,14 +851,14 @@ public class QTraceSettingsDialog {
             return section;
         }
         if (cfg.getLicensePath().isBlank()) {
-            status.setText("No certificate loaded — sign in from Extensions > QTrace > Help > Getting started, or load your .qtlicense file in the Certificate section.");
+            status.setText("No certificate loaded: sign in from Extensions > QTrace > Help > Getting started, or load your .qtlicense file in the Certificate section.");
             return section;
         }
 
         plugin.fetchIdentity().thenAccept(info -> javafx.application.Platform.runLater(() -> {
             card.getChildren().clear();
             if (info == null) {
-                status.setText("Could not fetch digital identity — check your certificate and network connection.");
+                status.setText("Could not fetch digital identity: check your certificate and network connection.");
                 card.getChildren().add(status);
                 return;
             }
@@ -881,15 +883,15 @@ public class QTraceSettingsDialog {
 
                 g.add(idFieldLabel("Anchored"), 0, row);
                 g.add(monoValue(info.anchorAt() != null && info.anchorAt().length() >= 10
-                    ? info.anchorAt().substring(0, 10) : "—"), 1, row++);
+                    ? info.anchorAt().substring(0, 10) : "-"), 1, row++);
             } else {
                 g.add(idFieldLabel("Anchor"), 0, row);
-                g.add(monoValue("Pending — anchoring on Polygon can take a few minutes after issuance."), 1, row++);
+                g.add(monoValue("Pending: anchoring on Polygon can take a few minutes after issuance."), 1, row++);
             }
 
             Label badgeState = new Label(info.identityPublic()
-                ? "✓ Public badge enabled" + (info.badgeUrl() != null ? "  —  " + info.badgeUrl() : "")
-                : "Public badge disabled — enable it on qtrace.ca to share your on-chain identity.");
+                ? "✓ Public badge enabled" + (info.badgeUrl() != null ? "  -  " + info.badgeUrl() : "")
+                : "Public badge disabled: enable it on qtrace.ca to share your on-chain identity.");
             Theme.text(badgeState, info.identityPublic() ? GREEN : TEXT_MUTED);
             badgeState.setFont(Font.font("System", 11));
             badgeState.setWrapText(true);
@@ -1011,11 +1013,11 @@ public class QTraceSettingsDialog {
                 return;
             }
             if (info.expired()) {
-                statusLbl.setText("Certificate expired — renew it from " + PORTAL_URL);
+                statusLbl.setText("Certificate expired: renew it from " + PORTAL_URL);
                 Theme.text(statusLbl, ORANGE);
                 return;
             }
-            statusLbl.setText("✓ Verified — " + info.name() + " · " + info.institution()
+            statusLbl.setText("✓ Verified: " + info.name() + " · " + info.institution()
                 + " · valid until " + info.expiresAtFormatted());
             Theme.text(statusLbl, GREEN);
             // Certified identity — bound to the license, not freely editable.
@@ -1023,7 +1025,7 @@ public class QTraceSettingsDialog {
             tfValidator.setEditable(false);
             tfValidator.setDisable(true);
             tfValidator.setTooltip(new javafx.scene.control.Tooltip(
-                "Locked — identity certified by your qTrace identity certificate."));
+                "Locked: identity certified by your qTrace identity certificate."));
             tfEmail.setText(info.email() != null && !info.email().isBlank()
                 ? info.email() : "(older certificate, regenerate it to include your email)");
         } catch (Exception ex) {
