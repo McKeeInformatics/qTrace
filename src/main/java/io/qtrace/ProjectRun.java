@@ -144,6 +144,40 @@ public final class ProjectRun {
         return saves && size >= 2;
     }
 
+    /**
+     * The image open in the viewer when "Stamp each image" is asked, and what becomes of its unsaved changes:
+     * the stamps open each image in turn, and QuPath asks "Save changes?" when they leave it.
+     */
+    public enum OpenChanges {
+        /** Nothing unsaved: the stamps leave it as it is. */
+        NONE,
+        /** Left out of the run: its changes are the user's own; QuPath asks, unless qTrace is told to save them first. */
+        SAVE_OFFERED,
+        /** In the run: QuPath read it from disk and ignored its changes; that stale copy is dropped, never saved over the run. */
+        DROPPED;
+
+        /** The check box under the question that saves the changes before the stamps begin. */
+        public boolean offersSave() { return this == SAVE_OFFERED; }
+
+        /** What the question says about it, or null when there is nothing to say. */
+        public String notice(String imageName) {
+            return switch (this) {
+                case NONE -> null;
+                case SAVE_OFFERED -> imageName + " is open with unsaved changes. When qTrace moves to the first image to"
+                    + " stamp, QuPath asks \"Save changes?\" - unless they are saved first.";
+                case DROPPED -> imageName + " is open with unsaved changes. The run read it from disk and ignored them,"
+                    + " as QuPath said; qTrace drops them when it moves to the first image to stamp, so the script's"
+                    + " result is kept.";
+            };
+        }
+    }
+
+    /** @param changed the open image has unsaved changes  @param inRun it is one of the run's images */
+    public static OpenChanges openChanges(boolean changed, boolean inRun) {
+        if (!changed) return OpenChanges.NONE;
+        return inRun ? OpenChanges.DROPPED : OpenChanges.SAVE_OFFERED;
+    }
+
     /** A run's step, read back from an image's history. */
     public record Marker(String runId, Status status, String error, int steps, int position, int size,
                          String project, Instant started, Instant finished) {

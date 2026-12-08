@@ -25,6 +25,7 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
@@ -47,8 +48,16 @@ import java.util.Optional;
  */
 public final class BatchStampDialog {
 
-    /** What every image of the batch is stamped with. */
-    public record BatchStamp(String validator, String scope, String confidence, String notes) {}
+    /**
+     * What every image of the batch is stamped with.
+     *
+     * @param option the question's check box, when it shows one ({@link #ask(Window, String, String, String, String, String, String, String)})
+     */
+    public record BatchStamp(String validator, String scope, String confidence, String notes, boolean option) {
+        public BatchStamp(String validator, String scope, String confidence, String notes) {
+            this(validator, scope, confidence, notes, false);
+        }
+    }
 
     static final java.util.List<String> SCOPES = java.util.List.of(
         "Full Workflow", "Image QC", "Segmentation", "Feature Extraction", "Phenotyping", "Spatial Analysis");
@@ -71,6 +80,18 @@ public final class BatchStampDialog {
      */
     public static Optional<BatchStamp> ask(Window owner, String title, String header, String explanation,
                                            String confirm, String cancel) {
+        return ask(owner, title, header, explanation, confirm, cancel, null, null);
+    }
+
+    /**
+     * The same, with a notice above the fields (something about to happen the user should know of) and a check
+     * box under it, unticked, whose answer comes back as {@link BatchStamp#option()}. FX thread.
+     *
+     * @param notice null for none
+     * @param option the check box's label; null for none
+     */
+    public static Optional<BatchStamp> ask(Window owner, String title, String header, String explanation,
+                                           String confirm, String cancel, String notice, String option) {
         QTracePlugin entitled = QTracePluginManager.getEntitled();
         LicenseInfo license = entitled != null ? entitled.getActiveLicenseInfo() : null;
 
@@ -109,13 +130,34 @@ public final class BatchStampDialog {
         grid.add(label("Confidence"), 0, r);  grid.add(confidenceBox, 1, r++);
         grid.add(label("Notes"), 0, r);       grid.add(notesFld, 1, r);
 
+        CheckBox optionBox = option == null ? null : new CheckBox(option);
+        Node content = grid;
+        if (notice != null) {
+            Label text = new Label(notice);
+            text.setWrapText(true);
+            text.setFont(Font.font("System", 12));
+            text.setStyle("-fx-text-fill: " + DialogLook.TEXT_MAIN + ";");
+            VBox box = new VBox(8, text);
+            if (optionBox != null) {
+                optionBox.setFont(Font.font("System", 12));
+                optionBox.setStyle("-fx-text-fill: " + DialogLook.TEXT_MAIN + ";");
+                box.getChildren().add(optionBox);
+            }
+            box.setPadding(new Insets(10, 12, 10, 12));
+            box.setStyle("-fx-background-color: -qt-gold-soft; -fx-background-radius: 6;"
+                + "-fx-border-color: -qt-gold-line; -fx-border-radius: 6;");
+            VBox.setMargin(box, new Insets(16, 20, 0, 20));
+            grid.setPadding(new Insets(14, 20, 6, 20));
+            content = new VBox(box, grid);
+        }
+
         Dialog<BatchStamp> dlg = new Dialog<>();
         if (owner != null) dlg.initOwner(owner);
         dlg.setTitle(title);
         ButtonType start = new ButtonType(confirm, ButtonBar.ButtonData.OK_DONE);
         ButtonType no = cancel == null ? ButtonType.CANCEL : new ButtonType(cancel, ButtonBar.ButtonData.CANCEL_CLOSE);
         dlg.getDialogPane().getButtonTypes().addAll(start, no);
-        DialogLook.apply(dlg, header, explanation, grid, start, DialogLook.BLUE, no);
+        DialogLook.apply(dlg, header, explanation, content, start, DialogLook.BLUE, no);
         dlg.getDialogPane().setPrefWidth(520);   // the explanation wraps instead of stretching the window
 
         Button startBtn = (Button) dlg.getDialogPane().lookupButton(start);
@@ -123,7 +165,8 @@ public final class BatchStampDialog {
         validatorFld.textProperty().addListener((obs, o, n) -> startBtn.setDisable(n == null || n.trim().isEmpty()));
 
         dlg.setResultConverter(btn -> btn != start ? null : new BatchStamp(
-            validatorFld.getText().trim(), scopeBox.getValue(), confidenceBox.getValue(), notesFld.getText().trim()));
+            validatorFld.getText().trim(), scopeBox.getValue(), confidenceBox.getValue(), notesFld.getText().trim(),
+            optionBox != null && optionBox.isSelected()));
         return dlg.showAndWait();
     }
 

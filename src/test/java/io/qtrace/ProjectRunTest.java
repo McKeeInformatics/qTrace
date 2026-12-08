@@ -205,4 +205,25 @@ class ProjectRunTest {
         assertFalse(ProjectRun.offersStamp(1, true), "one image: the user stamps it as usual");
         assertFalse(ProjectRun.offersStamp(5, false), "Run for project (without saving) leaves nothing to stamp");
     }
+
+    @Test
+    void theOpenImagesUnsavedChangesAreNamedBeforeTheStampsAndSavedOnlyWhenTheRunLeftItOut() {
+        // nothing unsaved: nothing to say, nothing to save
+        assertEquals(ProjectRun.OpenChanges.NONE, ProjectRun.openChanges(false, false));
+        assertEquals(ProjectRun.OpenChanges.NONE, ProjectRun.openChanges(false, true));
+        assertNull(ProjectRun.OpenChanges.NONE.notice("slide4.png"));
+        // left out of the run: its changes are the user's, QuPath asks when the stamps move away, or qTrace saves them
+        var out = ProjectRun.openChanges(true, false);
+        assertEquals(ProjectRun.OpenChanges.SAVE_OFFERED, out);
+        assertTrue(out.offersSave());
+        assertTrue(out.notice("slide4.png").contains("slide4.png"));
+        assertTrue(out.notice("slide4.png").contains("unsaved changes"));
+        assertTrue(out.notice("slide4.png").contains("Save changes"), "it names QuPath's question");
+        // in the run: QuPath read it from disk and ignored them; saving that stale copy would overwrite the run
+        var in = ProjectRun.openChanges(true, true);
+        assertEquals(ProjectRun.OpenChanges.DROPPED, in);
+        assertFalse(in.offersSave());
+        assertTrue(in.notice("slide1.png").contains("slide1.png"));
+        assertTrue(in.notice("slide1.png").contains("unsaved changes"));
+    }
 }
