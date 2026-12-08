@@ -590,12 +590,16 @@ public class ActionLogger implements WorkflowListener {
         // steps added after qTrace opened.
         List<WorkflowStep> existing = imageData.getHistoryWorkflow().getSteps();
         history = new ActionHistory();
+        // A "Run for project" left its step and what the script did: this session's work, not a prior contributor's.
+        JsonObject[] runOf = projectRunSteps(existing);
+        int runSteps = 0;
         for (int i = 0; i < existing.size(); i++) {
-            JsonObject json = serializeStep(existing.get(i), i, true);   // pre-tracking: prior contributor
+            JsonObject json = serializeStep(existing.get(i), i, runOf[i] == null);   // pre-tracking: prior contributor
+            if (runOf[i] != null) { decorateRunStep(json, existing.get(i), runOf[i]); runSteps++; }
             history.hold(history.standalone(), json);                    // done before: QuPath cannot undo it
             capturedSteps.add(json);
         }
-        preExistingStepCount = existing.size();
+        preExistingStepCount = existing.size() - runSteps;
         undoFollowed = true;
         followUndo(false); // what QuPath's stack holds now is the image as found, no action's
 
@@ -827,6 +831,89 @@ public class ActionLogger implements WorkflowListener {
                 byGeometry ? wkts.get(i) : null));
         }
         return out;
+    }
+
+    // ── Run for project (ProjectRun) ─────────────────────────────────────────
+
+    /**
+     * For each step of {@code history}: the run it belongs to (its {@code batch} object, plus the marker's
+     * facts under private keys), or null. A run's step and the steps its script added after it belong to it.
+     */
+    private static JsonObject[] projectRunSteps(List<WorkflowStep> history) {
+        JsonObject[] of = new JsonObject[history.size()];
+        for (int i = 0; i < history.size(); i++) {
+            var marker = ProjectRun.Marker.of(history.get(i));
+            if (marker.isEmpty()) continue;
+            ProjectRun.Marker m = marker.get();
+            JsonObject batch = new JsonObject();
+            batch.addProperty("run_id", m.runId());
+            if (m.project() != null) batch.addProperty("project", m.project());
+            batch.addProperty("position", m.position());
+            batch.addProperty("size", m.size());
+            int last = Math.min(history.size() - 1, i + m.steps());
+            for (int j = i; j <= last; j++) {
+                JsonObject facts = new JsonObject();
+                facts.add("batch", batch);
+                facts.addProperty("marker", j == i);
+                Instant at = j == i ? m.started() : m.finished();
+                if (at != null) facts.addProperty("timestamp", at.toString());
+                if (j == i) {
+                    Long ms = durationMs(m.started(), m.finished());
+                    if (ms != null) facts.addProperty("duration_ms", ms);
+                    if (m.status() == ProjectRun.Status.FAILED) {
+                        facts.addProperty("status", "failed");
+                        if (m.error() != null) facts.addProperty("error", m.error());
+                    }
+                }
+                of[j] = facts;
+            }
+            i = last;
+        }
+        return of;
+    }
+
+    /** A run's step as the trace keeps it: the run's time, its {@code batch}, its outcome; its facts said once. */
+    private void decorateRunStep(JsonObject json, WorkflowStep step, JsonObject facts) {
+        json.add("batch", facts.get("batch").deepCopy());
+        if (facts.has("timestamp")) json.add("timestamp", facts.get("timestamp"));
+        if (facts.has("duration_ms")) json.add("duration_ms", facts.get("duration_ms"));
+        if (facts.has("status")) json.add("status", facts.get("status"));
+        if (facts.has("error")) json.add("error", facts.get("error"));
+        if (facts.get("marker").getAsBoolean() && json.has("parameters")) {
+            JsonObject params = json.getAsJsonObject("parameters");
+            for (String k : new ArrayList<>(params.keySet())) if (ProjectRun.Marker.isFact(k)) params.remove(k);
+        }
+    }
+
+    /**
+     * Steps of a "Run for project" that an earlier session of this image's .qtrace already lists (stamped or
+     * not) are inherited history from then on, as any step recorded before: the run is not this session's again.
+     */
+    public void inheritRecordedRuns(JsonObject qtraceRoot) {
+        if (qtraceRoot == null) return;
+        Set<String> recorded = new HashSet<>();
+        for (JsonObject session : ReplaySkip.sessions(qtraceRoot))
+            for (JsonObject step : ReplaySkip.steps(session)) {
+                String id = runIdOf(step);
+                if (id != null) recorded.add(id);
+            }
+        if (recorded.isEmpty()) return;
+        int changed = 0;
+        for (JsonObject step : capturedSteps) {
+            String id = runIdOf(step);
+            if (id == null || !recorded.contains(id) || step.has("pre_tracking")) continue;
+            step.addProperty("pre_tracking", true);
+            changed++;
+        }
+        if (changed == 0) return;
+        preExistingStepCount += changed;
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
+    }
+
+    private static String runIdOf(JsonObject step) {
+        if (step == null || !step.has("batch") || !step.get("batch").isJsonObject()) return null;
+        JsonObject b = step.getAsJsonObject("batch");
+        return b.has("run_id") && !b.get("run_id").isJsonNull() ? b.get("run_id").getAsString() : null;
     }
 
     // ── Serialization ────────────────────────────────────────────────────────
@@ -2590,6 +2677,25 @@ public class ActionLogger implements WorkflowListener {
      * JSON file in the project's pixel_classifiers directory.
      * Covers the "Load pixel classifier" dialog workflow (no file-write event fires).
      */
+    private static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile("([\"'])([^\"'\r\n]{1,80})\\1");
+
+    /**
+     * The quoted strings of a script that can be a classifier's file name, in order, once each. Groovy quotes
+     * them with ' or ". Only plain file-name-like candidates: no path separators, no unresolved interpolation
+     * (${...}), no character invalid in a file name on Windows/macOS/Linux (colon, wildcards, control chars) -
+     * such a candidate cannot be a classifier and would throw InvalidPathException out of Path.resolve().
+     */
+    static List<String> quotedNames(String script) {
+        List<String> out = new ArrayList<>();
+        if (script == null) return out;
+        java.util.regex.Matcher m = QUOTED.matcher(script);
+        while (m.find()) {
+            String candidate = m.group(2);
+            if (candidate.matches("[A-Za-z0-9 _.\\-]{1,80}") && !out.contains(candidate)) out.add(candidate);
+        }
+        return out;
+    }
+
     private void detectClassifierFromScript(String script) {
         if (script == null || script.isBlank() || qupath == null) return;
         var project = qupath.getProject();
@@ -2599,18 +2705,7 @@ public class ActionLogger implements WorkflowListener {
             .resolve("classifiers").resolve("pixel_classifiers");
         if (!Files.exists(classifierDir)) return;
 
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("\"([^\"\r\n]{1,80})\"")
-            .matcher(script);
-        while (m.find()) {
-            String candidate = m.group(1);
-            // Only consider plain file-name-like candidates: reject path separators,
-            // unresolved interpolation (${...} left over from println-style source lines),
-            // and any character that is invalid in a file name on Windows/macOS/Linux
-            // (colon, quotes, wildcards, control chars, etc.) — such candidates cannot be
-            // a real classifier file name and would otherwise throw InvalidPathException
-            // out of Path.resolve(), crashing image load.
-            if (!candidate.matches("[A-Za-z0-9 _.\\-]{1,80}")) continue;
+        for (String candidate : quotedNames(script)) {
             Path classifierFile;
             try {
                 classifierFile = classifierDir.resolve(candidate + ".json");

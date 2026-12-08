@@ -178,6 +178,8 @@ public class QTraceController {
     // The running controller — lets static entry points (Compliance Player) reach its draft.
     private static volatile QTraceController active;
     private boolean         scriptHookInstalled = false;
+    private ProjectRunHook  projectRunHook;          // the Script Editor's "Run for project", recorded in each image
+    private boolean         scriptRunIsProjectRun;   // the editor's running script is a "Run for project"
 
     // Script output capture — written from Logback thread, read from FX thread
     private volatile boolean          capturingOutput = false;
@@ -279,7 +281,9 @@ public class QTraceController {
         File qtrace = data != null ? currentQtraceFile() : null;
         if (qtrace == null) return;
         try {
-            logger.inheritReplaySkip(JsonParser.parseString(Files.readString(qtrace.toPath())).getAsJsonObject());
+            JsonObject root = JsonParser.parseString(Files.readString(qtrace.toPath())).getAsJsonObject();
+            logger.inheritReplaySkip(root);
+            logger.inheritRecordedRuns(root);   // a "Run for project" an earlier session lists is not this one's
         } catch (Exception e) {
             System.err.println("[qTrace] replay choices not carried over: " + e.getMessage());
         }
@@ -1133,13 +1137,21 @@ public class QTraceController {
 
                 Object rawScriptText = findField(se, "scriptText", Object.class);
                 installLogbackAppender();
+                projectRunHook = ProjectRunHook.install(qupath, this, se);
 
                 runningTask.addListener((obs, oldVal, newVal) -> {
 
                     if (newVal != null && oldVal == null) {
+                        // A "Run for project" runs on images away from the viewer: ProjectRunHook records it in
+                        // each of them, nothing goes to the open image.
+                        scriptRunIsProjectRun = projectRunHook != null && projectRunHook.running();
                         // Script just started — begin capturing log output
                         capturedOutput.clear();
                         capturingOutput = true;
+                        if (scriptRunIsProjectRun) {
+                            CaptureEvents.started(CaptureEvents.SCRIPT, "Run for project");
+                            return;
+                        }
                         if (logger != null) logger.setScriptRunning(true);
                         CaptureEvents.started(CaptureEvents.SCRIPT, "Script running");
 
@@ -1154,12 +1166,15 @@ public class QTraceController {
                         // Script just finished — wait 150 ms for trailing log messages to flush
                         javafx.animation.PauseTransition pause =
                             new javafx.animation.PauseTransition(javafx.util.Duration.millis(150));
+                        boolean projectRun = scriptRunIsProjectRun;
                         pause.setOnFinished(e -> {
                             capturingOutput = false;
-                            if (logger != null) logger.setScriptRunning(false);
                             java.time.Instant since = CaptureEvents.runningSince(CaptureEvents.SCRIPT);
                             CaptureEvents.finished(CaptureEvents.SCRIPT);
-                            if (logger != null) logger.scriptEnded(since);
+                            if (!projectRun && logger != null) {
+                                logger.setScriptRunning(false);
+                                logger.scriptEnded(since);
+                            }
                             if (!capturedOutput.isEmpty() && panel != null) {
                                 capturedOutput.forEach(line -> ActivityLog.add("  out> " + line));
                             }

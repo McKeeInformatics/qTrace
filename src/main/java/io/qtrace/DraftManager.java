@@ -149,7 +149,7 @@ final class DraftManager {
         header    = recoveredHeader != null ? recoveredHeader.deepCopy() : newHeader(data);
         JsonObject state = CaptureStateCodec.toJson(logger.snapshotState());
         String fp = fingerprint(state);
-        baselineFingerprint    = uncommitted ? "" : workFingerprint(state);
+        baselineFingerprint    = opensWithWork(uncommitted, logger.hasNewSteps()) ? "" : workFingerprint(state);
         lastWrittenFingerprint = recoveredHeader != null ? null : fp;
         draftOnDisk            = recoveredHeader != null;
         keyPending.set(false);
@@ -430,6 +430,14 @@ final class DraftManager {
     /** The logger's bookkeeping: it moves without the user doing anything, and records nothing. */
     private static final java.util.List<String> BOOKKEEPING = java.util.List.of("imageHash", "snapshotAnnotationIds",
         "annotationStepIndex", "manualAnnotationLatestIndex", "lastKnownStepCount", "preExistingStepCount");
+
+    /**
+     * Whether the image comes with work no session records yet: a recovered draft, or the steps a "Run for
+     * project" left in its history ({@link ProjectRun}) - leaving it then writes them as an unstamped session.
+     */
+    static boolean opensWithWork(boolean recoveredDraft, boolean newSteps) {
+        return recoveredDraft || newSteps;
+    }
 
     /**
      * The captured work alone — what decides whether there is something to commit as a session.

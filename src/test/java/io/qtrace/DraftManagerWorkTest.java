@@ -57,4 +57,12 @@ class DraftManagerWorkTest {
         after.manualDetectionCorrections.add(corr);
         assertNotEquals(work(stateWithOneStep()), work(after));
     }
+
+    @Test
+    void anImageOpenedWithARunForProjectsWorkHasWorkToCommit() {
+        org.junit.jupiter.api.Assertions.assertTrue(DraftManager.opensWithWork(false, true),
+            "a Run for project's steps are no session's yet: leaving the image keeps them as an unstamped session");
+        org.junit.jupiter.api.Assertions.assertFalse(DraftManager.opensWithWork(false, false), "an image as its sessions left it");
+        org.junit.jupiter.api.Assertions.assertTrue(DraftManager.opensWithWork(true, false), "a recovered draft");
+    }
 }
