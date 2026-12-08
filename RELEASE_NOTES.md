@@ -1,3 +1,20 @@
+## What's new in v1.2.19
+
+### New - "Run for project" is recorded in every image it runs on
+In the Script Editor, **Run › Run for project** now writes into each processed image's record what a simple **Run** writes: a **Script: <name>** step with the whole script, followed by what the script did, plus where it came from (the project, the run, the image's place in it, start time, duration).
+Open the image afterwards and that work is there to check and stamp; a replay plays it again.
+An image the script failed on shows the failure and its message, never a success, and its replay fails at the same step.
+Images left out of the run get nothing, and the image open during the run is never recorded twice.
+
+### New - "Stamp each image" after a Run for project
+With two images or more, one window asks once, before the first image, for the validator, scope, confidence and notes.
+At the end, each image the script ran on without error is opened and stamped; an image where it failed keeps its work unstamped, and a summary says which.
+If the image open in QuPath has unsaved changes, the window says so before the batch: tick **Save its changes automatically** and QuPath no longer stops the batch to ask "Save changes?".
+If that image was part of the run, its old copy is dropped instead, so it never overwrites the script's result.
+
+### Fixed - Classifiers named with single quotes in a script are listed as dependencies
+`'name'` is read like `"name"`, after a simple Run as after a Run for project.
+
 ## What's new in v1.2.18
 
 ### New - A replay on several images stamps each one, as Import does
