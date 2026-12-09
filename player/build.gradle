@@ -55,6 +55,9 @@ dependencies {
 
     // Gson bundled only in the CLI fat JAR (provided by QuPath at plugin runtime)
     cliOnly 'com.google.code.gson:gson:2.15.0'
+    // The CLI runs outside QuPath, where no loader puts Core next to the player: it carries Core's
+    // classes itself (the record download, the licence, the stamp checks all live in Core).
+    cliOnly fileTree("../build/libs") { include "qtrace-core-${coreVersion}.jar" }
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher' // same version as Jupiter, or Gradle's own one fails to discover tests

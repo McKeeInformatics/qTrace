@@ -20,6 +20,7 @@
 package io.qtrace.player;
 
 import io.qtrace.net.QTraceHttp;
+import io.qtrace.JarVersion;
 import io.qtrace.QTraceController;
 import io.qtrace.QTraceUpdater;
 import io.qtrace.StampIntegrity;
@@ -421,7 +422,9 @@ public class QTraceReplayEngine {
 
         // ── Header ────────────────────────────────────────────────────────────
         sb.append("// ============================================================\n");
-        sb.append("// QTrace Replay Script  v").append(QTraceController.VERSION).append("\n");
+        // JarVersion, not QTraceController.VERSION: reading that field initialises the controller,
+        // which needs QuPath's GUI, and the standalone CLI generates this script without QuPath.
+        sb.append("// QTrace Replay Script  v").append(JarVersion.of(QTraceController.class)).append("\n");
         sb.append("// Generated   : ").append(Instant.now()).append("\n");
         sb.append("// Image       : ").append(getString(image, "name")).append("\n");
         sb.append("// SHA-256     : ").append(getString(image, "sha256")).append("\n");
