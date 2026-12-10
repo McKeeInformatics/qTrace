@@ -778,9 +778,11 @@ public class ActionLogger implements WorkflowListener {
             String kind = CaptureEvents.kindOfStep(step.getName());
             long action = captureAction();
             if (!CaptureEvents.ANNOTATION.equals(kind)) history.command(action);
+            // Asked before the step joins the capture: did the session have work of its own?
+            boolean firstOpen = FirstOpenStep.is(step.getName(), hasNewSteps(), System.currentTimeMillis() - attachTime);
             history.hold(action, json);
             capturedSteps.add(json);
-            if (FirstOpenStep.is(step.getName(), hasNewSteps(), System.currentTimeMillis() - attachTime)) {
+            if (firstOpen) {
                 // QuPath's own step as the image opens: in the trace, not the analyst's work.
                 json.addProperty("first_open", true);
                 preExistingStepCount++;
