@@ -848,6 +848,8 @@ public class QTraceExporter {
         JsonObject o = new JsonObject();
         o.addProperty("view_id", view.id());
         o.addProperty("at", stamped ? "stamp" : "save");
+        // The view itself too: the .qtview files stay in the project, an uploaded record travels alone.
+        o.add("settings", view.toJson());
         return o;
     }
 

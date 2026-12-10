@@ -40,4 +40,13 @@ class QTraceExporterViewsTest {
     void anUnstampedSessionNamesTheViewItWasSavedIn() {
         assertEquals("save", QTraceExporter.viewBlock(DisplayView.of(display(1400f), "hash"), false).get("at").getAsString());
     }
+
+    @Test
+    void theSessionCarriesItsViewWhole_soTheRecordAloneShowsIt() {
+        DisplayView v = DisplayView.of(display(1400f), "hash");
+        JsonObject block = QTraceExporter.viewBlock(v, true);
+        assertTrue(block.has("settings"), "the .qtview files do not travel with an uploaded record");
+        DisplayView back = DisplayView.fromJson(block.getAsJsonObject("settings"));
+        assertEquals(v.id(), back.id());
+    }
 }
