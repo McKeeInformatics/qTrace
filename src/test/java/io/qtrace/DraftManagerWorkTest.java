@@ -65,4 +65,17 @@ class DraftManagerWorkTest {
         org.junit.jupiter.api.Assertions.assertFalse(DraftManager.opensWithWork(false, false), "an image as its sessions left it");
         org.junit.jupiter.api.Assertions.assertTrue(DraftManager.opensWithWork(true, false), "a recovered draft");
     }
+
+    @Test
+    void qupathsOwnStepAsTheImageOpensIsNotWork() {
+        CaptureState before = new CaptureState();
+        CaptureState after = new CaptureState();
+        JsonObject step = new JsonObject();
+        step.addProperty("command", "Set image type");
+        step.addProperty("first_open", true);
+        after.capturedSteps.add(step);
+        assertEquals(work(before), work(after), "no unstamped session for QuPath's first-open step alone");
+        after.capturedSteps.add(stateWithOneStep().capturedSteps.get(0));
+        assertNotEquals(work(before), work(after));
+    }
 }

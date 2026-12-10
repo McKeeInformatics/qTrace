@@ -780,7 +780,13 @@ public class ActionLogger implements WorkflowListener {
             if (!CaptureEvents.ANNOTATION.equals(kind)) history.command(action);
             history.hold(action, json);
             capturedSteps.add(json);
-            changes.bump();
+            if (FirstOpenStep.is(step.getName(), hasNewSteps(), System.currentTimeMillis() - attachTime)) {
+                // QuPath's own step as the image opens: in the trace, not the analyst's work.
+                json.addProperty("first_open", true);
+                preExistingStepCount++;
+            } else {
+                changes.bump();
+            }
             // A step that runs an object classifier is listed under its name; the recorded command stays QuPath's.
             String title = ObjectClassifierContent.stepTitle(step.getName(),
                 step instanceof ScriptableWorkflowStep ss ? ss.getScript() : null);

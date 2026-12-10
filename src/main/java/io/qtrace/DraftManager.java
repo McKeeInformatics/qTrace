@@ -446,6 +446,14 @@ final class DraftManager {
     static String workFingerprint(JsonObject stateJson) {
         JsonObject copy = stateJson.deepCopy();
         BOOKKEEPING.forEach(copy::remove);
+        // QuPath's own step as the image opens (FirstOpenStep) is in the capture, not the work.
+        if (copy.has("capturedSteps") && copy.get("capturedSteps").isJsonArray()) {
+            com.google.gson.JsonArray work = new com.google.gson.JsonArray();
+            for (var step : copy.getAsJsonArray("capturedSteps"))
+                if (!(step.isJsonObject() && step.getAsJsonObject().has("first_open")
+                      && step.getAsJsonObject().get("first_open").getAsBoolean())) work.add(step);
+            copy.add("capturedSteps", work);
+        }
         return Hashing.sha256Hex(copy.toString().getBytes(StandardCharsets.UTF_8));
     }
 
