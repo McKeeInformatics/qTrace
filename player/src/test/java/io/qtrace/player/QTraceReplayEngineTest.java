@@ -78,7 +78,8 @@ class QTraceReplayEngineTest {
         assertThat(groovy).contains("setChannelSelected");
         assertThat(groovy).contains("setUseGrayscaleLuts(false)");
         assertThat(groovy).contains("setUseInvertedBackground(true)");
-        assertThat(groovy).contains("setGamma(1.2)");
+        assertThat(groovy).contains("PathPrefs.viewerGammaProperty().set(1.2)");
+        assertThat(groovy).doesNotContain("setGamma(");
     }
 
     @Test

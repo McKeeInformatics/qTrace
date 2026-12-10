@@ -56,6 +56,7 @@ import qupath.lib.color.ColorMaps;
 import qupath.lib.images.servers.AffineTransformImageServer;
 import java.awt.geom.AffineTransform;
 import qupath.lib.gui.QuPathGUI;
+import qupath.lib.gui.prefs.PathPrefs;
 import qupath.lib.images.ImageData;
 import qupath.lib.io.GsonTools;
 import qupath.lib.io.PathIO;
@@ -75,6 +76,7 @@ import java.io.*;
 import java.util.Arrays;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.Base64;
@@ -166,14 +168,21 @@ public class ActionLogger implements WorkflowListener {
     private final List<MeasurementMapRecord>   measurementMapRecords       = new ArrayList<>();
 
     // Display settings provenance ────────────────────────────────────────────
-    // "Brightness & contrast" (View > Brightness/contrast) is also a pure live-display
-    // action with no workflow entry — watched the same way as Measurement maps — but unlike
-    // it, every field here has a public ImageDisplay/QuPathViewer scripting equivalent, so
-    // QTraceReplayEngine turns each captured record into a real replay step (see
-    // DisplaySettingsRecord's javadoc).
-    private volatile Thread                    displaySettingsWatcherThread = null;
-    private volatile boolean                   displaySettingsHooked        = false;
+    // A pure live-display action with no workflow entry, whatever makes it: Brightness &
+    // contrast, the 1-9 keys, Auto, a script. QuPath saves an image's display into its
+    // ImageData at each change: that property, the gamma preference and the grayscale/invert
+    // switches are listened to, and DisplayCapture turns the events into records (a slider
+    // drag is one). Every field has a public ImageDisplay scripting equivalent, so
+    // QTraceReplayEngine turns each record into a real replay step.
     private final List<DisplaySettingsRecord>  displaySettingsRecords       = new ArrayList<>();
+    private volatile ImageData<BufferedImage>  displayWatched               = null;
+    private volatile DisplayCapture            displayCapture               = null;
+    private final List<qupath.lib.display.ImageDisplay> displaysHooked      = new ArrayList<>();
+    private Instant                            lastMissedDisplayChange      = null;
+    private final java.beans.PropertyChangeListener displayPropertyListener = evt -> {
+        if (DISPLAY_PROPERTY.equals(evt.getPropertyName())) onFx(this::displayChanged);
+    };
+    private final javafx.beans.value.ChangeListener<Object> displaySwitchListener = (v, o, n) -> displayChanged();
 
     // ── Class list (Annotations tab > class panel) — see ClassListRecord ──────────
     private final List<ClassListRecord>        classListRecords             = new ArrayList<>();
@@ -634,7 +643,7 @@ public class ActionLogger implements WorkflowListener {
             snapshotAlignment();
             startAlignmentWatcher();
             startMeasurementMapWatcher();
-            startDisplaySettingsWatcher();
+            startDisplaySettingsWatcher(imageData);
             startClassListWatcher();
         }
 
@@ -660,7 +669,6 @@ public class ActionLogger implements WorkflowListener {
         measurementMapHooked = false;
         measurementMapRecords.clear();
         stopDisplaySettingsWatcher();
-        displaySettingsHooked = false;
         displaySettingsRecords.clear();
         stopClassListWatcher();
         classListRecords.clear();
@@ -2170,11 +2178,6 @@ public class ActionLogger implements WorkflowListener {
         }
     }
 
-    // ── Brightness & contrast hook ───────────────────────────────────────────
-    // Unlike Measurement maps, ImageDisplay is a proper public API object already holding
-    // the live state (channels, min/max, colors, gamma) — no scene-graph scraping needed.
-    // Only the dialog's Stage is polled, purely to know *when* to take the snapshot (on close).
-
     // ── Class list ───────────────────────────────────────────────────────────────
 
     public List<ClassListRecord> getClassListRecords() {
@@ -2242,106 +2245,121 @@ public class ActionLogger implements WorkflowListener {
         return Collections.unmodifiableList(displaySettingsRecords);
     }
 
-    private void startDisplaySettingsWatcher() {
-        if (displaySettingsWatcherThread != null && displaySettingsWatcherThread.isAlive()) return;
-        displaySettingsWatcherThread = new Thread(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
-                try {
-                    Thread.sleep(500);
-                    Platform.runLater(this::scanForDisplaySettingsWindow);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+    /** The key QuPath saves an image's display under in its ImageData ({@code ImageDisplay}'s class name). */
+    static final String DISPLAY_PROPERTY = "qupath.lib.display.ImageDisplay";
+
+    /** Listens to the recorded image's display from now on; what it shows once opened is the baseline. */
+    private void startDisplaySettingsWatcher(ImageData<BufferedImage> imageData) {
+        stopDisplaySettingsWatcher();
+        DisplayCapture capture = new DisplayCapture(displaySettingsRecords);
+        displayCapture = capture;
+        displayWatched = imageData;
+        imageData.addPropertyChangeListener(displayPropertyListener);
+        // After QuPath has set the viewer's display for this image (its own saved one, or the
+        // previous image's carried over by "Apply to similar images"): not something the user did.
+        Platform.runLater(() -> {
+            if (displayWatched != imageData) return;
+            PathPrefs.viewerGammaProperty().addListener(displaySwitchListener);
+            for (var v : qupath.getAllViewers()) {
+                var d = v.getImageDisplay();
+                if (d == null) continue;
+                d.useGrayscaleLutProperty().addListener(displaySwitchListener);
+                d.useInvertedBackgroundProperty().addListener(displaySwitchListener);
+                displaysHooked.add(d);
             }
-        }, "qtrace-displaysettings-watcher");
-        displaySettingsWatcherThread.setDaemon(true);
-        displaySettingsWatcherThread.start();
+            capture.baseline(readDisplaySettings(imageData));
+        });
     }
 
     private void stopDisplaySettingsWatcher() {
-        if (displaySettingsWatcherThread != null) {
-            displaySettingsWatcherThread.interrupt();
-            displaySettingsWatcherThread = null;
-        }
-    }
-
-    /** Polls for QuPath's built-in "Brightness & contrast" dialog Stage; snapshots {@link #snapshotDisplaySettingsState} on close. */
-    private void scanForDisplaySettingsWindow() {
-        try {
-            boolean stillOpen = Window.getWindows().stream()
-                .filter(w -> w instanceof Stage)
-                .map(w -> (Stage) w)
-                .anyMatch(s -> s.isShowing() && isDisplaySettingsTitle(s.getTitle()));
-            if (stillOpen) {
-                // What the display was when the dialog opened: closing it untouched records nothing.
-                if (!displaySettingsHooked) displayAtDialogOpen = onFxOrNull(this::readDisplaySettings);
-                displaySettingsHooked = true;
-            } else if (displaySettingsHooked) {
-                snapshotDisplaySettingsState("Dialog closed");
-                displaySettingsHooked = false;
+        ImageData<BufferedImage> watched = displayWatched;
+        if (watched != null) watched.removePropertyChangeListener(displayPropertyListener);
+        displayWatched = null;
+        displayCapture = null;
+        lastMissedDisplayChange = null;
+        if (qupath == null) return;
+        Platform.runLater(() -> {
+            PathPrefs.viewerGammaProperty().removeListener(displaySwitchListener);
+            for (var d : displaysHooked) {
+                d.useGrayscaleLutProperty().removeListener(displaySwitchListener);
+                d.useInvertedBackgroundProperty().removeListener(displaySwitchListener);
             }
-        } catch (Exception e) {
-            ActivityLog.add("[DisplaySettings] WARNING: watcher error — " + e.getMessage());
-            displaySettingsHooked = false;
-        }
+            displaysHooked.clear();
+        });
     }
 
-    private static boolean isDisplaySettingsTitle(String title) {
-        if (title == null) return false;
-        String t = title.toLowerCase();
-        return t.contains("brightness") && t.contains("contrast");
-    }
-
-    private volatile DisplaySettingsRecord displayAtDialogOpen;
-
-    /**
-     * Records the viewer's display as it is now — unless it is what it was when the dialog
-     * opened: looking at Brightness & contrast without touching it is not something to replay.
-     */
-    private void snapshotDisplaySettingsState(String reason) {
+    /** The recorded image's display just changed. FX thread. */
+    private void displayChanged() {
+        ImageData<BufferedImage> image = displayWatched;
+        DisplayCapture capture = displayCapture;
+        if (image == null || capture == null) return;
         try {
-            DisplaySettingsRecord record = readDisplaySettings();
-            if (record == null) return;
-            DisplaySettingsRecord atOpen = displayAtDialogOpen;
-            displayAtDialogOpen = null;
-            if (record.sameSettings(atOpen)) {
-                ActivityLog.add("[DisplaySettings] " + reason + " — nothing changed, not recorded");
+            DisplaySettingsRecord now = readDisplaySettings(image);
+            if (now == null) return; // no viewer shows it
+            if (pauses.isPaused()) {
+                // A drag is one missed change, not hundreds.
+                if (lastMissedDisplayChange == null
+                        || Duration.between(lastMissedDisplayChange, now.timestamp).compareTo(DisplayCapture.BURST) >= 0)
+                    pauses.missedChange("display settings", 1);
+                lastMissedDisplayChange = now.timestamp;
+                capture.baseline(now);
                 return;
             }
-            if (pauses.isPaused()) { pauses.missedChange("display settings", 1); return; }
-            displaySettingsRecords.add(record);
-            notifyChanged();
-            ActivityLog.add("[DisplaySettings] " + reason + " — " + record.channels.size()
-                + " channel(s), gamma " + record.gamma);
-            CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + record.channels.size()
-                + " channel(s), gamma " + record.gamma, null, history.standalone());
+            switch (capture.changed(now)) {
+                case ADDED -> {
+                    notifyChanged();
+                    ActivityLog.add("[DisplaySettings] Changed — " + now.channels.size()
+                        + " channel(s), gamma " + now.gamma);
+                    CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + now.channels.size()
+                        + " channel(s), gamma " + now.gamma, null, history.standalone());
+                }
+                case UPDATED -> notifyChanged();
+                case REMOVED -> {
+                    notifyChanged();
+                    ActivityLog.add("[DisplaySettings] Back to where it was — not recorded");
+                }
+                case NONE -> { }
+            }
         } catch (Exception e) {
             ActivityLog.add("[DisplaySettings] WARNING: could not capture state — " + e.getMessage());
         }
     }
 
-    /** The current viewer's live {@code ImageDisplay} state, or null (no viewer, no channel). */
-    private DisplaySettingsRecord readDisplaySettings() {
-        var viewer = qupath.getViewer();
-        if (viewer == null) return null;
-        var display = viewer.getImageDisplay();
-        if (display == null) return null;
-
-        List<DisplaySettingsRecord.ChannelSetting> channels = new ArrayList<>();
-        var selected = display.selectedChannels();
-        for (var ci : display.availableChannels()) {
-            channels.add(new DisplaySettingsRecord.ChannelSetting(
-                ci.getName(), ci.getColor(), ci.getMinDisplay(), ci.getMaxDisplay(),
-                selected.contains(ci)));
-        }
-        if (channels.isEmpty()) return null; // dialog opened but no channels available (e.g. no image)
-        return new DisplaySettingsRecord(channels, viewer.getGamma(), display.useGrayscaleLuts(),
-            display.useInvertedBackground(), Instant.now());
+    /** The display of the image being recorded: as a viewer shows it now, else as it last showed it; null if unknown. */
+    public DisplaySettingsRecord currentDisplaySettings() {
+        ImageData<BufferedImage> image = currentImageData;
+        DisplaySettingsRecord shown = image != null ? readDisplaySettings(image) : null;
+        if (shown != null) return shown;
+        // Another image is already in the viewer (a session committed on switching images):
+        // what this one showed last, as the capture knows it.
+        DisplayCapture capture = displayCapture;
+        return capture != null ? capture.current() : null;
     }
 
-    /** A read that may fail (no viewer yet): null then. The watcher already polls on the FX thread. */
-    private static <T> T onFxOrNull(java.util.function.Supplier<T> read) {
-        try { return read.get(); } catch (Exception e) { return null; }
+    /** {@code imageData}'s display as the viewer showing it has it, or null (no viewer, no channel). */
+    private DisplaySettingsRecord readDisplaySettings(ImageData<BufferedImage> imageData) {
+        if (qupath == null || imageData == null) return null;
+        for (var viewer : qupath.getAllViewers()) {
+            if (viewer.getImageData() != imageData) continue;
+            var display = viewer.getImageDisplay();
+            if (display == null) return null;
+            List<DisplaySettingsRecord.ChannelSetting> channels = new ArrayList<>();
+            var selected = display.selectedChannels();
+            for (var ci : display.availableChannels()) {
+                channels.add(new DisplaySettingsRecord.ChannelSetting(
+                    ci.getName(), ci.getColor(), ci.getMinDisplay(), ci.getMaxDisplay(),
+                    selected.contains(ci)));
+            }
+            if (channels.isEmpty()) return null;
+            return new DisplaySettingsRecord(channels, viewer.getGamma(), display.useGrayscaleLuts(),
+                display.useInvertedBackground(), Instant.now());
+        }
+        return null;
+    }
+
+    /** Runs on the FX thread: QuPath saves the display from a script's thread too. */
+    private static void onFx(Runnable r) {
+        if (Platform.isFxApplicationThread()) r.run(); else Platform.runLater(r);
     }
 
     // ── Warpy button hook (v0.5.21) ───────────────────────────────────────────

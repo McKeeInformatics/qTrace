@@ -59,6 +59,10 @@ import java.util.stream.Collectors;
  */
 public class QTraceExporter {
 
+    /** Views the session being built points at, written beside the trace folder by {@link #export}. */
+    private final List<DisplayView> pendingViews = new ArrayList<>();
+
+
     private static final Gson GSON = new GsonBuilder()
         .setPrettyPrinting()
         .disableHtmlEscaping()
@@ -144,6 +148,7 @@ public class QTraceExporter {
             root = buildFreshRoot(imageData);
         }
 
+        pendingViews.clear();
         JsonObject session = buildSession(imageData, outputDir, imageName, root);
 
         // DAG v1: chain this commit to the previous one (last existing session_id).
@@ -162,7 +167,21 @@ public class QTraceExporter {
         }
 
         Files.writeString(outFile, GSON.toJson(root));
+        writeViews(DisplayView.dirFor(outputDir), session);
         return outFile;
+    }
+
+    /** The views the session points at, each in its own file (already there: left as it is). */
+    private void writeViews(Path viewsDir, JsonObject session) {
+        String sid = session.has("session_id") ? session.get("session_id").getAsString() : null;
+        for (DisplayView v : pendingViews) {
+            try {
+                v.writeTo(viewsDir, QTraceController.currentContributor(), sid);
+            } catch (IOException e) {
+                ActivityLog.add("[Views] WARNING: could not write " + v.id() + " — " + e.getMessage());
+            }
+        }
+        pendingViews.clear();
     }
 
     /**
@@ -435,6 +454,13 @@ public class QTraceExporter {
         JsonArray displaySettingsArr = buildDisplaySettingsArray();
         session.add("display_settings", displaySettingsArr);
         session.addProperty("display_settings_count", displaySettingsArr.size());
+        // The view the image is in as the session is committed: at a stamp, the validated view.
+        DisplaySettingsRecord shown = logger.currentDisplaySettings();
+        if (shown != null) {
+            DisplayView view = DisplayView.of(shown, logger.getImageHash());
+            pendingViews.add(view);
+            session.add("view", viewBlock(view, stamp != null));
+        }
 
         // Class panel (Add/Remove > Add class, Remove class, Populate from…) — scriptable,
         // replayed as real steps by QTraceReplayEngine (see ClassListRecord).
@@ -785,14 +811,12 @@ public class QTraceExporter {
     }
 
     /**
-     * Brightness & contrast (View > Brightness/contrast) — {@code scriptable} is always true,
-     * unlike measurement maps: every field has a public ImageDisplay/QuPathViewer scripting
-     * equivalent (see DisplaySettingsRecord's javadoc), so QTraceReplayEngine generates a real
-     * executable step from each entry instead of a display-only warning row.
+     * The session's {@code display_settings[]}: each change as the Player replays it, and the id of
+     * the {@link DisplayView} it is (the view's own file is written beside the trace folder).
      */
-    private JsonArray buildDisplaySettingsArray() {
+    static JsonArray displaySettingsArray(List<DisplaySettingsRecord> records, String imageHash) {
         JsonArray arr = new JsonArray();
-        for (DisplaySettingsRecord ds : logger.getDisplaySettingsRecords()) {
+        for (DisplaySettingsRecord ds : records) {
             JsonObject dso = new JsonObject();
             JsonArray channelsArr = new JsonArray();
             for (DisplaySettingsRecord.ChannelSetting ch : ds.channels) {
@@ -804,6 +828,7 @@ public class QTraceExporter {
                 co.addProperty("selected", ch.selected());
                 channelsArr.add(co);
             }
+            dso.addProperty("view_id",           DisplayView.of(ds, imageHash).id());
             dso.add("channels", channelsArr);
             dso.addProperty("gamma",             ds.gamma);
             dso.addProperty("grayscale",         ds.grayscale);
@@ -813,6 +838,24 @@ public class QTraceExporter {
             arr.add(dso);
         }
         return arr;
+    }
+
+    /**
+     * The session's {@code view}: the display the image had when the session was committed,
+     * {@code at} its stamp (the validated view) or its save.
+     */
+    static JsonObject viewBlock(DisplayView view, boolean stamped) {
+        JsonObject o = new JsonObject();
+        o.addProperty("view_id", view.id());
+        o.addProperty("at", stamped ? "stamp" : "save");
+        return o;
+    }
+
+    /** Brightness &amp; contrast, keys, scripts: every display change, replayed as real steps (see DisplaySettingsRecord). */
+    private JsonArray buildDisplaySettingsArray() {
+        List<DisplaySettingsRecord> records = logger.getDisplaySettingsRecords();
+        for (DisplaySettingsRecord ds : records) pendingViews.add(DisplayView.of(ds, logger.getImageHash()));
+        return displaySettingsArray(records, logger.getImageHash());
     }
 
     private JsonArray buildDetectionCorrectionsArray() {

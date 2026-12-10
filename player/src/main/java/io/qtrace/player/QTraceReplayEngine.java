@@ -902,7 +902,9 @@ public class QTraceReplayEngine {
         }
         sb.append("_qtraceDisplay.setUseGrayscaleLuts(").append(grayscale).append(")\n");
         sb.append("_qtraceDisplay.setUseInvertedBackground(").append(invertBackground).append(")\n");
-        sb.append("getCurrentViewer().setGamma(").append(gamma).append(")\n");
+        // QuPath's gamma is one preference for every viewer (the viewer's own is bound to it):
+        // setting the viewer's is refused with a warning, so the replay sets the preference.
+        sb.append("qupath.lib.gui.prefs.PathPrefs.viewerGammaProperty().set(").append(gamma).append(")\n");
 
         String title = String.format("Display settings — %d channel(s), gamma %s", channels.size(), gamma);
         return new ReplayStep(stepNum, "Display settings", title, sb.toString());
