@@ -1,5 +1,5 @@
 /*
- * qTrace — QuPath workflow provenance extension
+ * qTrace - QuPath workflow provenance extension
  * Copyright (C) 2026 Romain Tourte
  *
  * This program is free software: you can redistribute it and/or modify

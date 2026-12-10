@@ -49,4 +49,15 @@ class QTraceExporterViewsTest {
         DisplayView back = DisplayView.fromJson(block.getAsJsonObject("settings"));
         assertEquals(v.id(), back.id());
     }
+
+    @Test
+    void theImageHashIsFilledInOnceKnown_neverReplaced() {
+        JsonObject root = com.google.gson.JsonParser.parseString("{\"image\":{\"name\":\"x\",\"sha256\":null}}").getAsJsonObject();
+        QTraceExporter.completeImageHash(root, "abc");
+        assertEquals("abc", root.getAsJsonObject("image").get("sha256").getAsString());
+        QTraceExporter.completeImageHash(root, "other");
+        assertEquals("abc", root.getAsJsonObject("image").get("sha256").getAsString());
+        QTraceExporter.completeImageHash(root, null);
+        assertEquals("abc", root.getAsJsonObject("image").get("sha256").getAsString());
+    }
 }

@@ -148,6 +148,7 @@ public class QTraceExporter {
             root = buildFreshRoot(imageData);
         }
 
+        completeImageHash(root, logger.getImageHash());
         pendingViews.clear();
         JsonObject session = buildSession(imageData, outputDir, imageName, root);
 
@@ -178,7 +179,7 @@ public class QTraceExporter {
             try {
                 v.writeTo(viewsDir, QTraceController.currentContributor(), sid);
             } catch (IOException e) {
-                ActivityLog.add("[Views] WARNING: could not write " + v.id() + " — " + e.getMessage());
+                ActivityLog.add("[Views] WARNING: could not write " + v.id() + " - " + e.getMessage());
             }
         }
         pendingViews.clear();
@@ -301,6 +302,16 @@ public class QTraceExporter {
     }
 
     // ── Root document ─────────────────────────────────────────────────────────
+
+    /**
+     * Fills in the image hash the first export did not know yet (computed in the background on a
+     * big slide): the views of every later session are made with it. Never replaces a known one.
+     */
+    static void completeImageHash(JsonObject root, String hash) {
+        if (hash == null || root == null || !root.has("image") || !root.get("image").isJsonObject()) return;
+        JsonObject image = root.getAsJsonObject("image");
+        if (!image.has("sha256") || image.get("sha256").isJsonNull()) image.addProperty("sha256", hash);
+    }
 
     private JsonObject buildFreshRoot(ImageData<BufferedImage> imageData) {
         JsonObject root = new JsonObject();

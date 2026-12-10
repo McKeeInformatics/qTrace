@@ -879,6 +879,9 @@ public class QTraceReplayEngine {
         boolean invertBackground = ds.has("invert_background") && ds.get("invert_background").getAsBoolean();
 
         StringBuilder sb = new StringBuilder();
+        // The viewer's display and QuPath's gamma preference are JavaFX state: the replay runs on its
+        // own thread, so the step does its work on the JavaFX thread and waits for it.
+        sb.append("def _qtraceApplyDisplay = {\n");
         sb.append("def _qtraceDisplay = getCurrentViewer().getImageDisplay()\n");
         for (JsonElement el : channels) {
             JsonObject ch = el.getAsJsonObject();
@@ -905,6 +908,9 @@ public class QTraceReplayEngine {
         // QuPath's gamma is one preference for every viewer (the viewer's own is bound to it):
         // setting the viewer's is refused with a warning, so the replay sets the preference.
         sb.append("qupath.lib.gui.prefs.PathPrefs.viewerGammaProperty().set(").append(gamma).append(")\n");
+        sb.append("}\n");
+        sb.append("if (javafx.application.Platform.isFxApplicationThread()) _qtraceApplyDisplay() ")
+          .append("else qupath.fx.utils.FXUtils.callOnApplicationThread(_qtraceApplyDisplay)\n");
 
         String title = String.format("Display settings — %d channel(s), gamma %s", channels.size(), gamma);
         return new ReplayStep(stepNum, "Display settings", title, sb.toString());

@@ -80,6 +80,8 @@ class QTraceReplayEngineTest {
         assertThat(groovy).contains("setUseInvertedBackground(true)");
         assertThat(groovy).contains("PathPrefs.viewerGammaProperty().set(1.2)");
         assertThat(groovy).doesNotContain("setGamma(");
+        // The viewer and the gamma preference are JavaFX state: changed on its thread, never the replay's.
+        assertThat(groovy).contains("FXUtils.callOnApplicationThread");
     }
 
     @Test

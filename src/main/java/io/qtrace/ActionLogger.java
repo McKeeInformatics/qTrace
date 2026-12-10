@@ -182,7 +182,8 @@ public class ActionLogger implements WorkflowListener {
     private final java.beans.PropertyChangeListener displayPropertyListener = evt -> {
         if (DISPLAY_PROPERTY.equals(evt.getPropertyName())) onFx(this::displayChanged);
     };
-    private final javafx.beans.value.ChangeListener<Object> displaySwitchListener = (v, o, n) -> displayChanged();
+    // A script or the replay may flip these off the JavaFX thread: the capture runs on it, always.
+    private final javafx.beans.value.ChangeListener<Object> displaySwitchListener = (v, o, n) -> onFx(this::displayChanged);
 
     // ── Class list (Annotations tab > class panel) — see ClassListRecord ──────────
     private final List<ClassListRecord>        classListRecords             = new ArrayList<>();
@@ -2289,10 +2290,31 @@ public class ActionLogger implements WorkflowListener {
     }
 
     /** The recorded image's display just changed. FX thread. */
+    /** True while a display is put on the image as found, not as this person's change. */
+    private boolean displayAsFound;
+
+    /**
+     * Puts a display on the image that is not this person's change: what the image shows as it
+     * opens (the Views module applying a chosen or followed view). Nothing is recorded; the display
+     * becomes the baseline later changes are compared with. FX thread.
+     */
+    public void applyDisplayAsFound(Runnable apply) {
+        displayAsFound = true;
+        try {
+            apply.run();
+        } finally {
+            displayAsFound = false;
+        }
+        ImageData<BufferedImage> image = displayWatched;
+        DisplayCapture capture = displayCapture;
+        DisplaySettingsRecord now = image != null && capture != null ? readDisplaySettings(image) : null;
+        if (now != null) capture.baseline(now);
+    }
+
     private void displayChanged() {
         ImageData<BufferedImage> image = displayWatched;
         DisplayCapture capture = displayCapture;
-        if (image == null || capture == null) return;
+        if (image == null || capture == null || displayAsFound) return;
         try {
             DisplaySettingsRecord now = readDisplaySettings(image);
             if (now == null) return; // no viewer shows it
@@ -2308,7 +2330,7 @@ public class ActionLogger implements WorkflowListener {
             switch (capture.changed(now)) {
                 case ADDED -> {
                     notifyChanged();
-                    ActivityLog.add("[DisplaySettings] Changed — " + now.channels.size()
+                    ActivityLog.add("[DisplaySettings] Changed - " + now.channels.size()
                         + " channel(s), gamma " + now.gamma);
                     CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + now.channels.size()
                         + " channel(s), gamma " + now.gamma, null, history.standalone());
@@ -2316,7 +2338,7 @@ public class ActionLogger implements WorkflowListener {
                 case UPDATED -> notifyChanged();
                 case REMOVED -> {
                     notifyChanged();
-                    ActivityLog.add("[DisplaySettings] Back to where it was — not recorded");
+                    ActivityLog.add("[DisplaySettings] Back to where it was - not recorded");
                 }
                 case NONE -> { }
             }
@@ -2328,7 +2350,8 @@ public class ActionLogger implements WorkflowListener {
     /** The display of the image being recorded: as a viewer shows it now, else as it last showed it; null if unknown. */
     public DisplaySettingsRecord currentDisplaySettings() {
         ImageData<BufferedImage> image = currentImageData;
-        DisplaySettingsRecord shown = image != null ? readDisplaySettings(image) : null;
+        // The viewers are read on the JavaFX thread only; elsewhere, what the capture last saw.
+        DisplaySettingsRecord shown = image != null && Platform.isFxApplicationThread() ? readDisplaySettings(image) : null;
         if (shown != null) return shown;
         // Another image is already in the viewer (a session committed on switching images):
         // what this one showed last, as the capture knows it.
