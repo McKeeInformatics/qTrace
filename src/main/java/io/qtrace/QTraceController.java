@@ -1397,16 +1397,13 @@ public class QTraceController {
         Platform.runLater(() -> {
             Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
             alert.initOwner(qupath.getStage());
-            alert.setTitle("qTrace — Unstamped image");
-            alert.setHeaderText("\"" + imageName + "\" wasn't stamped");
-            alert.setContentText(
-                "You captured actions on this image but never validated & stamped it. "
-              + "Stamp it now before continuing?");
-            ButtonType btnStamp   = new ButtonType("Stamp now", ButtonBar.ButtonData.OK_DONE);
-            ButtonType btnSkip    = new ButtonType(QTraceConfig.get().isAutosaveEnabled()
-                ? "Continue — keep it as an unstamped session" : "Continue without stamping",
-                ButtonBar.ButtonData.CANCEL_CLOSE);
-            ButtonType btnDontAsk = new ButtonType("Don't ask again this session", ButtonBar.ButtonData.OTHER);
+            alert.setTitle(QTraceI18n.t("stampReminder.title"));
+            alert.setHeaderText(QTraceI18n.f("stampReminder.header", imageName));
+            alert.setContentText(QTraceI18n.t("stampReminder.content"));
+            ButtonType btnStamp   = new ButtonType(QTraceI18n.t("stampReminder.stamp"), ButtonBar.ButtonData.OK_DONE);
+            ButtonType btnSkip    = new ButtonType(QTraceI18n.t(QTraceConfig.get().isAutosaveEnabled()
+                ? "stampReminder.keepUnstamped" : "stampReminder.continue"), ButtonBar.ButtonData.CANCEL_CLOSE);
+            ButtonType btnDontAsk = new ButtonType(QTraceI18n.t("stampReminder.dontAsk"), ButtonBar.ButtonData.OTHER);
             alert.getButtonTypes().setAll(btnStamp, btnSkip, btnDontAsk);
 
             Optional<ButtonType> result = alert.showAndWait();
