@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'io.qtrace'
-version = '1.2.19'
+version = '1.2.20'
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21

@@ -1,3 +1,10 @@
+## What's new in v1.2.20
+
+### Fixed - Closing qTrace's panel no longer closes the other extensions' panels over the image
+qPlume and PathCore lay their bars and panels over the viewer the way qTrace does.
+Closing qTrace's mini-panel or its replay mini-player put the viewer back where it was when that panel opened, which took it out from under the other extensions' panels and closed them too.
+Each panel now closes alone: the others, and the viewer, stay where they are.
+
 ## What's new in v1.2.19
 
 ### New - "Run for project" is recorded in every image it runs on
