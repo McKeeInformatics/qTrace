@@ -1,4 +1,17 @@
-## What's new in v1.2.20
+## What's new in v1.2.21
+
+### Improved - Every display change is recorded, whatever made it
+Until now only closing **Brightness & contrast** recorded the display.
+The **1** to **9** keys (show or hide a channel), a script, a QuPath saved setting, and changes made while keeping the window open from one image to the next are now recorded in the image where they were made, each as a view with its own ID.
+A display applied when an image opens is not recorded as the viewer's own work.
+
+### New - The stamp keeps the view on screen
+When you stamp an image, the display on screen (channels, min and max, colours, gamma) is written into the record with the stamp, so anyone can find it again, and the record's page on qtrace.ca shows it.
+The **Views** module (an eye in the panel, for the organizations that receive it) lists each annotator's stamped views of the image, puts one back in one click, and compares two channel by channel.
+
+### Player 0.1.9 - The gamma is replayed
+A display step of a replay now also sets QuPath's viewer gamma, as it was recorded.
+
 
 ### Fixed - Closing qTrace's panel no longer closes the other extensions' panels over the image
 qPlume and PathCore lay their bars and panels over the viewer the way qTrace does.
