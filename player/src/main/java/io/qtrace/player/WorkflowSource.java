@@ -163,7 +163,18 @@ final class WorkflowSource {
     }
 
     /**
-     * Copies the workflow's classifiers from {@code <file>.files/} into {@code tempDir}, where
+     * Whether what {@code source} opens keeps its pixel classifiers in {@code <file>.files/}: a local
+     * workflow always, a local .qtrace when it came with that folder. Anything else downloads them.
+     */
+    static boolean keepsClassifiersBeside(String source, String json) {
+        if (!RecordSource.parse(source).local()) return false;
+        if (isWorkflow(json)) return true;
+        Path file = Path.of(source.strip());
+        return Files.isDirectory(file.resolveSibling(file.getFileName() + ".files"));
+    }
+
+    /**
+     * Copies the classifiers of a workflow or a .qtrace from {@code <file>.files/} into {@code tempDir}, where
      * the player expects what it downloads for a certificate — a copy, because the player
      * deletes that folder when another source is opened.
      */
@@ -179,7 +190,7 @@ final class WorkflowSource {
             boolean plain = !name.contains("/") && !name.contains("\\") && !name.contains("..");
             Path from = beside.resolve(name + ".json");
             if (!plain || !Files.isRegularFile(from)) {
-                failed.put(name, "not found beside the workflow (" + beside.getFileName() + ")");
+                failed.put(name, "not found beside the file (" + beside.getFileName() + ")");
                 continue;
             }
             Files.copy(from, tempDir.resolve(name + ".json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);

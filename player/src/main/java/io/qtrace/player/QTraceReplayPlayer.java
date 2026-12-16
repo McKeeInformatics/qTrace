@@ -743,9 +743,9 @@ class QTraceReplayPlayer {
                         String certId = QTraceReplayEngine.extractCertId(source);
                         newClassifierDir = java.nio.file.Files.createTempDirectory("qtrace_player_classifiers_");
                         leakGuard[0] = newClassifierDir;
-                        // A workflow keeps its classifiers in a folder beside it; a certificate's are downloaded.
+                        // A workflow, or a .qtrace received with its .files folder, keeps its classifiers beside it; a certificate's are downloaded.
                         // (A workflow opened by its ID is downloaded like a certificate's.)
-                        classifierResult = WorkflowSource.isWorkflow(qtraceJson) && RecordSource.parse(source).local()
+                        classifierResult = WorkflowSource.keepsClassifiersBeside(source, qtraceJson)
                             ? WorkflowSource.copyClassifiers(source, classifierNames, newClassifierDir)
                             : QTraceReplayEngine.downloadClassifiers(certId, newClassifierDir);
                     } catch (Exception dlEx) {

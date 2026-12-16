@@ -22,6 +22,7 @@ package io.qtrace.player;
 import io.qtrace.player.ext.ExtensionHandlerRegistry;
 import io.qtrace.player.ext.HandlerRegistrar;
 
+import java.util.List;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,7 +92,12 @@ public class QTraceReplayCLI {
             if (QTraceReplayEngine.isCertificateSource(source)) {
                 certId = QTraceReplayEngine.extractCertId(source);
             }
-            if (certId != null) {
+            List<String> classifierNames = QTraceReplayEngine.extractClassifierNames(qtraceJson);
+            if (!classifierNames.isEmpty() && WorkflowSource.keepsClassifiersBeside(source, qtraceJson)) {
+                classifierDir = Files.createTempDirectory("qtrace_classifiers_");
+                WorkflowSource.copyClassifiers(source, classifierNames, classifierDir).failed()
+                    .forEach((name, why) -> System.err.println("[qtrace-replay] Warning: classifier " + name + ": " + why));
+            } else if (certId != null) {
                 System.err.println("[qtrace-replay] Downloading classifiers for " + certId + "...");
                 classifierDir = Files.createTempDirectory("qtrace_classifiers_");
                 try {
