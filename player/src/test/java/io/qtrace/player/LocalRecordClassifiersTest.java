@@ -30,6 +30,32 @@ class LocalRecordClassifiersTest {
     }
 
     @Test
+    void pixelClassifiersAreReadFromTheirCategoryFolder() throws Exception {
+        Path qtrace = Files.writeString(tmp.resolve("slide.qtrace"), RECORD);
+        Path dir = Files.createDirectories(tmp.resolve("slide.qtrace.files/classifiers/pixel_classifiers"));
+        Files.writeString(dir.resolve("tissue.json"), "{\"v\":2}");
+
+        var result = WorkflowSource.copyClassifiers(qtrace.toString(), java.util.List.of("tissue"), tmp.resolve("out"));
+
+        assertEquals(java.util.List.of("tissue"), result.succeeded());
+        assertEquals("{\"v\":2}", Files.readString(tmp.resolve("out/tissue.json")));
+    }
+
+    @Test
+    void objectClassifiersAreReadFromTheirCategoryFolder() throws Exception {
+        String sha = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest("oc".getBytes()));
+        String record = "{\"sessions\":[{\"object_classifiers\":[{\"name\":\"cd8\",\"classifier_file\":\"cd8.json\",\"sha256\":\"" + sha + "\"}]}]}";
+        Path qtrace = Files.writeString(tmp.resolve("slide.qtrace"), record);
+        Path dir = Files.createDirectories(tmp.resolve("slide.qtrace.files/classifiers/object_classifiers"));
+        Files.writeString(dir.resolve("cd8.json"), "oc");
+
+        var result = ObjectClassifierReplay.prepare(qtrace.toString(), record, tmp.resolve("out"));
+
+        assertTrue(Files.isRegularFile(tmp.resolve("out/object_classifiers/cd8.json")), result.toString());
+    }
+
+    @Test
     void aLocalRecordWithItsFolderKeepsItsClassifiersBesideIt() throws Exception {
         Path qtrace = Files.writeString(tmp.resolve("slide.qtrace"), RECORD);
         assertFalse(WorkflowSource.keepsClassifiersBeside(qtrace.toString(), RECORD));

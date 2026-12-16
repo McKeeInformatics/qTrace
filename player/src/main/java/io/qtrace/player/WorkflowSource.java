@@ -188,7 +188,9 @@ final class WorkflowSource {
         for (String name : names) {
             // A name is a file name, never a path out of the folder.
             boolean plain = !name.contains("/") && !name.contains("\\") && !name.contains("..");
-            Path from = beside.resolve(name + ".json");
+            // Export zip sorts them as a QuPath project does; a workflow keeps them flat
+            Path from = beside.resolve("classifiers").resolve("pixel_classifiers").resolve(name + ".json");
+            if (!Files.isRegularFile(from)) from = beside.resolve(name + ".json");
             if (!plain || !Files.isRegularFile(from)) {
                 failed.put(name, "not found beside the file (" + beside.getFileName() + ")");
                 continue;

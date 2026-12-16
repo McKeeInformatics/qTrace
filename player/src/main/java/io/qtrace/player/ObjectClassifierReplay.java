@@ -163,7 +163,7 @@ final class ObjectClassifierReplay {
 
         boolean local = RecordSource.parse(source).local();
         // From the source alone: the folder next to a local record; a record opened by its ID has had nothing downloaded
-        Path beside = fromSource ? (local ? ObjectClassifierFiles.companionDir(Path.of(source.strip())) : null) : givenBeside;
+        Path beside = fromSource ? (local ? localObjectDir(Path.of(source.strip())) : null) : givenBeside;
         if (fromSource && !local) whyNone = "its file was not downloaded from the workspace";
         Map<String, ObjectClassifierFiles.Check> checkOfVersion = new LinkedHashMap<>();
         for (JsonObject v : versions(qtraceJson)) {
@@ -217,6 +217,13 @@ final class ObjectClassifierReplay {
             }
         }
         return new Result(verified, missing, differs, notCaptured, embedded);
+    }
+
+    /** Beside a local record: the category folder an Export zip makes, else where Core writes them. */
+    private static Path localObjectDir(Path record) {
+        Path flat = ObjectClassifierFiles.companionDir(record);
+        Path sorted = flat.resolveSibling("classifiers").resolve("object_classifiers");
+        return Files.isDirectory(sorted) ? sorted : flat;
     }
 
     /** The creation steps a replay of the whole record runs (each packet of a workflow played on its own too). */
