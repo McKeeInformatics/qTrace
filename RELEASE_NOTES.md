@@ -1,3 +1,13 @@
+## What's new in v1.2.22
+
+### New - Modules can add their page to Settings
+A module can bring its own page to qTrace's **Settings**, between Appearance and About.
+The first one is **Export zip** (for the organizations that receive it): default folder, compression, and password encryption for certified users.
+
+### Player 0.1.10 - A trace received with its classifiers replays with them
+When a `.qtrace` file comes with its `.qtrace.files/classifiers/` folder, as in a zip from **Export zip**, the Player takes the pixel and object classifiers from that folder.
+
+
 ## What's new in v1.2.21
 
 ### Improved - Every display change is recorded, whatever made it
