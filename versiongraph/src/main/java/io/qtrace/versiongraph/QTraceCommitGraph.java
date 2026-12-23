@@ -118,6 +118,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         String  packetNotes;
         JsonObject origin;
         int     steps, sideRecords;
+        StampPicture picture;       // what the stamp left of the image; null: nothing
 
         /** Its place in the record's {@code sessions[]} (a workflow's packets: in the order they play). */
         public int index() { return index; }
@@ -133,6 +134,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     protected final Stage     stage;
     protected final Canvas    canvas;
     protected final VBox      detailBox;
+    private final StampPictures pictures = new StampPictures();
     protected final Label     headerLabel;
     protected final List<Node> nodes = new ArrayList<>();
     // The window's frame, for a window built on this one: the bar at the top (title, buttons,
@@ -196,9 +198,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         detailBox = new VBox(6);
         detailBox.setId("graph-detail-panel"); // looked up by the screenshot harness — see ScreenshotHarness
         detailBox.setPadding(new Insets(12));
-        detailBox.setPrefWidth(280);
-        detailBox.setStyle("-fx-background-color: " + BG_SURFACE + ";"
-            + "-fx-border-color: " + BORDER + "; -fx-border-width: 0 0 0 1;");
+        detailBox.setStyle("-fx-background-color: " + BG_SURFACE + ";");
         showEmptyDetail();
 
         // A node limits the timeline to its session; a click beside the nodes lists everything again.
@@ -259,10 +259,17 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         top = new VBox(header);
         root.setTop(top);
         // The detail panel is as wide as the reader wants it: a script needs more room than a commit's few lines. It keeps its width when the window is resized.
-        detailBox.setMinWidth(220);
-        SplitPane main = new SplitPane(split, detailBox);
+        // It scrolls: a stamp's picture, its facts and its notes can be taller than the window.
+        ScrollPane detailScroll = new ScrollPane(detailBox);
+        detailScroll.setFitToWidth(true);
+        detailScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        detailScroll.setMinWidth(220);
+        detailScroll.setPrefWidth(280);
+        detailScroll.setStyle("-fx-background: " + BG_SURFACE + "; -fx-background-color: " + BG_SURFACE + ";"
+            + "-fx-border-color: " + BORDER + "; -fx-border-width: 0 0 0 1; -fx-padding: 0;");
+        SplitPane main = new SplitPane(split, detailScroll);
         main.setDividerPositions(1 - 280.0 / 1180);
-        SplitPane.setResizableWithParent(detailBox, false);
+        SplitPane.setResizableWithParent(detailScroll, false);
         main.setStyle("-fx-background-color: " + BG_BASE + "; -fx-box-border: transparent;");
         root.setCenter(main);
         root.setStyle("-fx-background-color: " + BG_BASE + ";");
@@ -347,6 +354,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     /** {@code file} null: no .qtrace yet — only the host's capture in progress. */
     protected void load(File file) {
         loadedFile = file;
+        pictures.record(file);
         nodes.clear();
         JsonObject loaded = null;
         try {
@@ -467,6 +475,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         n.stepsCaptured = s.has("steps_captured") ? s.get("steps_captured").getAsInt() : 0;
         n.stamped       = StampIntegrity.isStamped(s);
         n.live          = s.has("live") && s.get("live").getAsBoolean();
+        n.picture       = n.stamped && !n.live ? StampPicture.of(s) : null;
         n.packet        = "workflow".equals(str(s, "validation_state", null));
         if (n.packet) {
             n.notes       = str(s, "title", null);
@@ -983,6 +992,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         if (n.packet) { showPacketDetail(n); return; }
         detailBox.getChildren().clear();
         detailBox.getChildren().add(sectionTitle("#" + (n.index + 1) + " — " + title(n)));
+        addPicture(n);
 
         addBadgeRow(n);
         detailBox.getChildren().add(kv(QTraceI18n.t("graph.detail.validation"),
@@ -1028,6 +1038,22 @@ public class QTraceCommitGraph implements VersionGraph.Window {
             detailBox.getChildren().add(notes);
         }
     }
+
+    /** The image as the validator saw it at this stamp. Nothing for a session that was never stamped. */
+    private void addPicture(Node n) {
+        if (!pictured(n)) return;
+        List<StampPictures.Slide> slides = new ArrayList<>();
+        int at = 0;
+        for (Node s : nodes) {
+            if (!pictured(s)) continue;
+            if (s == n) at = slides.size();
+            String who = s.validator != null ? (s.signed ? "✓ " : "") + s.validator : s.contributor;
+            slides.add(new StampPictures.Slide(s.index, title(s), who + "  ·  " + dateShort(s.exportedAt), s.picture));
+        }
+        detailBox.getChildren().add(pictures.panel(slides, at));
+    }
+
+    private static boolean pictured(Node n) { return n.stamped && !n.live && !n.packet; }
 
     private void addBadgeRow(Node n) {
         Label badge = new Label(initials(n.contributor));
