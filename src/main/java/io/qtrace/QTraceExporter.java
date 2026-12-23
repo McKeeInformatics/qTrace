@@ -211,7 +211,7 @@ public class QTraceExporter {
 
             String filename = resolvedFile.getFileName().toString();
             // Replace any existing entry for the same (type, filename) rather than duplicate —
-            // e.g. re-exporting overwrites the thumbnail in place.
+            // e.g. a file written again under the same name.
             JsonArray kept = new JsonArray();
             for (var el : manifest) {
                 JsonObject f = el.getAsJsonObject();

@@ -1695,8 +1695,7 @@ public class QTraceController {
                 var viewer = qupath.getViewer();
                 if (viewer != null && viewer.getImageData() != null) {
                     var snapshot = GuiTools.makeViewerSnapshot(viewer);
-                    String base = outFile.getFileName().toString().replaceAll("\\.qtrace$", "");
-                    lastThumbnailPath = ThumbnailGenerator.generate(snapshot, outDir, base);
+                    lastThumbnailPath = ThumbnailGenerator.forLastSession(snapshot, outFile);
                     QTraceExporter.appendExternalFile(outFile, "thumbnail", lastThumbnailPath);
                     ActivityLog.add("  thumbnail: " + lastThumbnailPath.getFileName());
                 }

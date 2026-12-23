@@ -19,6 +19,10 @@
 
 package io.qtrace;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
@@ -49,12 +53,32 @@ final class ThumbnailGenerator {
 
     private ThumbnailGenerator() {}
 
-    /** Renders and writes {@code <baseName>.thumbnail.jpg} into {@code outputDir}. */
-    static Path generate(BufferedImage source, Path outputDir, String baseName) throws IOException {
+    /**
+     * Renders the picture of the stamp that {@code qtraceFile} ends on, and writes it beside the
+     * record as {@code <record>.<session id>.thumbnail.jpg}. One file per stamp, never replaced:
+     * the pictures of a record's stamps are its annotations, version by version.
+     */
+    static Path forLastSession(BufferedImage source, Path qtraceFile) throws IOException {
         byte[] jpeg = renderJpeg(source);
-        Path outFile = outputDir.resolve(baseName + ".thumbnail.jpg");
+        String base = qtraceFile.getFileName().toString().replaceAll("\\.qtrace$", "");
+        String name = base + "." + lastSessionId(qtraceFile);
+        Path outFile = qtraceFile.resolveSibling(name + ".thumbnail.jpg");
+        // The same session stamped twice: the first picture stays, its entry in the .qtrace names it.
+        for (int n = 2; Files.exists(outFile); n++) outFile = qtraceFile.resolveSibling(name + "-" + n + ".thumbnail.jpg");
         Files.write(outFile, jpeg);
         return outFile;
+    }
+
+    /** The id of the record's last session, in characters a file name takes; "session" when it has none. */
+    private static String lastSessionId(Path qtraceFile) throws IOException {
+        try {
+            JsonArray sessions = JsonParser.parseString(Files.readString(qtraceFile)).getAsJsonObject().getAsJsonArray("sessions");
+            JsonObject last = sessions.get(sessions.size() - 1).getAsJsonObject();
+            String id = last.has("session_id") ? last.get("session_id").getAsString().replaceAll("[^A-Za-z0-9-]", "_") : "";
+            return id.isEmpty() ? "session" : id;
+        } catch (RuntimeException e) {
+            throw new IOException(qtraceFile.getFileName() + " has no session to picture", e);
+        }
     }
 
     static byte[] renderJpeg(BufferedImage source) throws IOException {
