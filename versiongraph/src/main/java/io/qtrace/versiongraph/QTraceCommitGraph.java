@@ -97,8 +97,9 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     // ── Layout constants ───────────────────────────────────────────────────────
     private static final double X_GAP   = 190;
     private static final double ORIGIN_X = 90;
-    private static final double LANE_Y   = 130;
-    private static final double NODE_R   = 20;
+    private static final double LANE_Y   = 122;
+    // A session is a small picture frame: what its stamp left of the image fills it.
+    private static final double NODE_W   = 120, NODE_H = 90, NODE_ARC = 10;
 
     // ── Node model ─────────────────────────────────────────────────────────────
     protected static final class Node {
@@ -135,6 +136,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     protected final Canvas    canvas;
     protected final VBox      detailBox;
     private final StampPictures pictures = new StampPictures();
+    private Node drawnSelection;      // what redraw() last ringed: a picture read meanwhile is drawn around it
     protected final Label     headerLabel;
     protected final List<Node> nodes = new ArrayList<>();
     // The window's frame, for a window built on this one: the bar at the top (title, buttons,
@@ -522,6 +524,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     }
 
     protected void redraw(Node selected) {
+        drawnSelection = selected;
         GraphicsContext g = canvas.getGraphicsContext2D();
         g.setFill(Theme.web(BG_BASE));
         g.fillRect(0, 0, canvas.getWidth(), canvas.getHeight());
@@ -539,8 +542,8 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         g.setLineWidth(3);
         for (int i = 1; i < nodes.size(); i++) {
             Node a = nodes.get(i - 1), b = nodes.get(i);
-            if (a.cx < b.cx) g.strokeLine(a.cx + NODE_R, a.cy, b.cx - NODE_R, b.cy);
-            else g.strokeLine(b.cx + NODE_R, b.cy, a.cx - NODE_R, a.cy);   // a record: b, the later one, is on the left
+            if (a.cx < b.cx) g.strokeLine(a.cx + NODE_W / 2, a.cy, b.cx - NODE_W / 2, b.cy);
+            else g.strokeLine(b.cx + NODE_W / 2, b.cy, a.cx - NODE_W / 2, a.cy);   // a record: b, the later one, is on the left
         }
 
         for (Node n : nodes) drawNode(g, n, n == selected || highlighted(n));
@@ -549,39 +552,82 @@ public class QTraceCommitGraph implements VersionGraph.Window {
     private void drawNode(GraphicsContext g, Node n, boolean selected) {
         Color nodeColor = nodeColor(n);
 
+        double x = n.cx - NODE_W / 2, y = n.cy - NODE_H / 2;
+
         if (selected) {
             g.setStroke(Theme.web(BLUE));
             g.setLineWidth(3);
-            g.strokeOval(n.cx - NODE_R - 4, n.cy - NODE_R - 4, (NODE_R + 4) * 2, (NODE_R + 4) * 2);
+            g.strokeRoundRect(x - 5, y - 5, NODE_W + 10, NODE_H + 10, NODE_ARC + 8, NODE_ARC + 8);
         }
-        if (n.stamped || n.packet) {
-            g.setFill(n.packet ? Theme.web(MAUVE) : nodeColor);
-            g.fillOval(n.cx - NODE_R, n.cy - NODE_R, NODE_R * 2, NODE_R * 2);
+        g.setTextAlign(TextAlignment.CENTER);
+        if (n.packet) {
+            // A workflow's packet has no picture: its number says when it plays.
+            g.setFill(Theme.web(MAUVE));
+            g.fillRoundRect(x, y, NODE_W, NODE_H, NODE_ARC, NODE_ARC);
+            g.setFill(Theme.web(BG_BASE));
+            g.setFont(Font.font("System", FontWeight.BOLD, 15));
+            g.fillText("#" + (n.index + 1), n.cx, n.cy + 5);
+        } else if (n.stamped) {
+            // The stamp's picture, framed in the colour of its confidence.
+            g.setFill(Theme.web(BG_SURFACE));
+            g.fillRoundRect(x, y, NODE_W, NODE_H, NODE_ARC, NODE_ARC);
+            StampPictures.Thumb thumb = pictures.thumb(n.picture, () -> redraw(drawnSelection));
+            if (thumb.image() != null) {
+                double[] c = StampPicture.cover(thumb.image().getWidth(), thumb.image().getHeight(), NODE_W, NODE_H);
+                g.save();
+                g.beginPath();
+                g.moveTo(x + NODE_ARC / 2, y);
+                g.arcTo(x + NODE_W, y, x + NODE_W, y + NODE_H, NODE_ARC / 2);
+                g.arcTo(x + NODE_W, y + NODE_H, x, y + NODE_H, NODE_ARC / 2);
+                g.arcTo(x, y + NODE_H, x, y, NODE_ARC / 2);
+                g.arcTo(x, y, x + NODE_W, y, NODE_ARC / 2);
+                g.closePath();
+                g.clip();
+                g.drawImage(thumb.image(), c[0], c[1], c[2], c[3], x, y, NODE_W, NODE_H);
+                g.restore();
+            } else if (thumb.read()) {
+                g.setFill(Theme.web(TEXT_MUTED));
+                g.setFont(Font.font("System", 10));
+                g.fillText(StampPictures.text("graph.picture.short", "No image", "Sans image"), n.cx, n.cy + 4);
+            }
+            g.setStroke(nodeColor);
+            g.setLineWidth(3);
+            g.strokeRoundRect(x, y, NODE_W, NODE_H, NODE_ARC, NODE_ARC);
         } else {
             // Unstamped (autosaved) session: hollow, dashed — recorded, not validated.
             g.setFill(Theme.web(BG_BASE));
-            g.fillOval(n.cx - NODE_R, n.cy - NODE_R, NODE_R * 2, NODE_R * 2);
+            g.fillRoundRect(x, y, NODE_W, NODE_H, NODE_ARC, NODE_ARC);
             g.setStroke(Theme.web(TEXT_MUTED));
             g.setLineWidth(2);
             g.setLineDashes(4, 4);
-            g.strokeOval(n.cx - NODE_R, n.cy - NODE_R, NODE_R * 2, NODE_R * 2);
+            g.strokeRoundRect(x, y, NODE_W, NODE_H, NODE_ARC, NODE_ARC);
             g.setLineDashes();
         }
 
-        // Commit index inside the node.
-        g.setFill(Theme.web(n.stamped || n.packet ? BG_BASE : TEXT_MUTED));
-        g.setFont(Font.font("System", FontWeight.BOLD, 13));
-        g.setTextAlign(TextAlignment.CENTER);
-        g.fillText("#" + (n.index + 1), n.cx, n.cy + 4);
-
         // Contributor badge (initials) above the node — one author per commit.
-        double bx = n.cx, by = n.cy - NODE_R - 18;
+        // The session's number stands beside it, the two centred together (a packet has its own in its frame).
+        String number = n.packet ? "" : "#" + (n.index + 1);
+        Font numberFont = Font.font("System", FontWeight.BOLD, 13);
+        double beside = 0;
+        if (!number.isEmpty()) {
+            javafx.scene.text.Text measure = new javafx.scene.text.Text(number);
+            measure.setFont(numberFont);
+            beside = 6 + measure.getLayoutBounds().getWidth();
+        }
+        double bx = n.cx - beside / 2, by = n.cy - NODE_H / 2 - 20;
         double br = 13;
         g.setFill(contributorColor(n.contributor));
         g.fillOval(bx - br, by - br, br * 2, br * 2);
         g.setFill(Theme.web(BG_BASE));
         g.setFont(Font.font("System", FontWeight.BOLD, 10));
         g.fillText(initials(n.contributor), bx, by + 3);
+        if (!number.isEmpty()) {
+            g.setFill(Theme.web(n.stamped ? TEXT_MAIN : TEXT_MUTED));
+            g.setFont(numberFont);
+            g.setTextAlign(TextAlignment.LEFT);
+            g.fillText(number, bx + 13 + 6, by + 5);
+            g.setTextAlign(TextAlignment.CENTER);
+        }
 
         // Contributor name above the badge.
         g.setFill(Theme.web(TEXT_SUB));
@@ -591,29 +637,29 @@ public class QTraceCommitGraph implements VersionGraph.Window {
         // Title (notes → scope → Session #n) below the node.
         g.setFill(Theme.web(TEXT_MAIN));
         g.setFont(Font.font("System", FontWeight.BOLD, 11));
-        g.fillText(ellipsis(title(n), 22), n.cx, n.cy + NODE_R + 18);
+        g.fillText(ellipsis(title(n), 22), n.cx, n.cy + NODE_H / 2 + 18);
 
         // A packet says what it holds: it has no stamp, and no date of its own.
         if (n.packet) {
             g.setFill(Theme.web(MAUVE));
             g.setFont(Font.font("System", FontWeight.BOLD, 10));
-            g.fillText(QTraceI18n.f("graph.packet.count", n.steps), n.cx, n.cy + NODE_R + 34);
+            g.fillText(QTraceI18n.f("graph.packet.count", n.steps), n.cx, n.cy + NODE_H / 2 + 34);
             return;
         }
         // Validator + signature mark — or the unstamped mark.
         if (!n.stamped) {
             g.setFill(Theme.web(TEXT_MUTED));
             g.setFont(Font.font("System", FontWeight.BOLD, 10));
-            g.fillText(QTraceI18n.t(n.live ? "graph.live" : "graph.unstamped"), n.cx, n.cy + NODE_R + 34);
+            g.fillText(QTraceI18n.t(n.live ? "graph.live" : "graph.unstamped"), n.cx, n.cy + NODE_H / 2 + 34);
         } else if (n.validator != null) {
             g.setFill(n.signed ? Theme.web(GREEN) : Theme.web(TEXT_MUTED));
             g.setFont(Font.font("System", 10));
-            g.fillText((n.signed ? "✓ " : "") + ellipsis(n.validator, 20), n.cx, n.cy + NODE_R + 34);
+            g.fillText((n.signed ? "✓ " : "") + ellipsis(n.validator, 20), n.cx, n.cy + NODE_H / 2 + 34);
         }
         // Date.
         g.setFill(Theme.web(TEXT_MUTED));
         g.setFont(Font.font("System", 9));
-        g.fillText(dateShort(n.exportedAt), n.cx, n.cy + NODE_R + 48);
+        g.fillText(dateShort(n.exportedAt), n.cx, n.cy + NODE_H / 2 + 48);
     }
 
     // ── Step timeline ──────────────────────────────────────────────────────────
@@ -1074,8 +1120,7 @@ public class QTraceCommitGraph implements VersionGraph.Window {
 
     private Node nodeAt(double x, double y) {
         for (Node n : nodes) {
-            double dx = x - n.cx, dy = y - n.cy;
-            if (dx * dx + dy * dy <= NODE_R * NODE_R) return n;
+            if (Math.abs(x - n.cx) <= NODE_W / 2 && Math.abs(y - n.cy) <= NODE_H / 2) return n;
         }
         return null;
     }

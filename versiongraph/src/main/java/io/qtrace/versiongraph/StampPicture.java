@@ -64,6 +64,13 @@ record StampPicture(String fileName, String sha256) {
         }
     }
 
+    /** The centred part {x, y, width, height} of a {@code w × h} picture that fills a {@code toW × toH} frame undistorted. */
+    static double[] cover(double w, double h, double toW, double toH) {
+        double scale = Math.max(toW / w, toH / h);
+        double cw = toW / scale, ch = toH / scale;
+        return new double[] { (w - cw) / 2, (h - ch) / 2, cw, ch };
+    }
+
     private static String text(JsonObject o, String key) {
         return o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsString() : "";
     }

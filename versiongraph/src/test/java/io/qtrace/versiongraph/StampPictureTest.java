@@ -72,4 +72,10 @@ class StampPictureTest {
         assertNull(StampPicture.of(session("..\\\\outside.jpg", sha("one"))));
         assertNull(StampPicture.of(session(dir.resolve("outside.jpg").toString(), sha("one"))));
     }
+
+    @Test
+    void theGraphsFrameIsFilledByTheCentreOfThePicture_undistorted() {
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new double[] {0, 56, 400, 288}, StampPicture.cover(400, 400, 100, 72), 1e-9);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new double[] {150, 0, 100, 72}, StampPicture.cover(400, 72, 100, 72), 1e-9);
+    }
 }

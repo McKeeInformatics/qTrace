@@ -47,6 +47,7 @@ import javafx.stage.Window;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -77,6 +78,15 @@ final class StampPictures {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Image> e) { return size() > KEPT; }
     };
 
+    /** A stamp's picture in the graph. {@code read} false: not known yet; read with no image: the stamp has none to show. */
+    record Thumb(Image image, boolean read) {}
+
+    private static final Thumb UNREAD = new Thumb(null, false), NONE = new Thumb(null, true);
+    private static final double THUMB_PX = 240;   // twice the frame, for a dense screen
+
+    /** Every stamp's small picture, kept while the record is shown: the graph draws them all at each redraw. */
+    private final Map<StampPicture, Thumb> thumbs = new HashMap<>();
+
     private File record;
     private Viewer viewer;
 
@@ -85,6 +95,7 @@ final class StampPictures {
         if (java.util.Objects.equals(record, qtraceFile)) return;
         record = qtraceFile;
         known.clear();
+        thumbs.clear();
         if (viewer != null) viewer.stage.close();
     }
 
@@ -117,6 +128,25 @@ final class StampPictures {
             box.getChildren().setAll(view);
         });
         return box;
+    }
+
+    /** The small picture of a stamp, as far as it is known now; {@code whenRead} runs once if it had to be read. */
+    Thumb thumb(StampPicture p, Runnable whenRead) {
+        File from = record;
+        if (p == null || from == null) return NONE;
+        Thumb had = thumbs.putIfAbsent(p, UNREAD);
+        if (had != null) return had;   // known, or on its way
+        READER.execute(() -> {
+            byte[] bytes = p.read(from);
+            Image image = bytes == null ? null : new Image(new ByteArrayInputStream(bytes), THUMB_PX, 0, true, true);
+            Thumb read = image == null || image.isError() ? NONE : new Thumb(image, true);
+            Platform.runLater(() -> {
+                if (!from.equals(record)) return;   // another record is shown meanwhile
+                thumbs.put(p, read);
+                whenRead.run();
+            });
+        });
+        return UNREAD;
     }
 
     void enlarge(List<Slide> slides, int at, Window owner) {
