@@ -1,3 +1,15 @@
+## What's new in v1.2.23
+
+### New - Every stamp keeps its own image
+A stamp saves the image as the viewer showed it, annotations included.
+Until now the next stamp of the same image replaced it; each stamp now keeps its own, beside the record, so the annotations can be compared from one version to the next.
+Images already replaced by an earlier version of qTrace cannot be shown: the stamp then says that no image was kept.
+
+### Version Graph 0.1.4 - The graph shows the images
+In the **Version(s)** window each stamp is a frame holding its image, with its number beside the initials.
+Click a stamp to see its image in the panel on the right, then click the image to enlarge it and go from one stamp to the next with the buttons or the arrow keys.
+
+
 ## What's new in v1.2.22
 
 ### New - Modules can add their page to Settings
