@@ -1,3 +1,21 @@
+## What's new in v1.2.24
+
+### Fixed - A record cut short is never written over
+If QuPath stopped while a `.qtrace` was being written (forced quit, full disk, lost network share), the next save replaced the damaged file with a fresh record, and every earlier session was lost.
+qTrace now writes its records and its own files in one step, so a save is either complete or not made, and a record it cannot read is set aside beside the image (`.unreadable-<date>`) instead of being replaced.
+
+### Fixed - Opening an image is not work
+The **Set image type** step that QuPath adds by itself when an image opens no longer makes qTrace ask whether to stamp the session.
+The reminder, when it does show, now follows qTrace's language.
+
+### New - Start paused if you prefer
+**Settings › Autosave › Start recording automatically when QuPath opens** is on by default; turn it off and qTrace opens paused until you resume it.
+In the full panel, the **Recording** / **Paused** badge now pauses and resumes with a click, and **Reset all to default** resets every setting.
+
+### Player 0.1.11 - The command-line replay runs again
+`java -jar qtrace-replay-cli-<version>.jar` works again outside QuPath: it downloads a record from a share link and builds its replay script.
+
+
 ## What's new in v1.2.23
 
 ### New - Every stamp keeps its own image
@@ -344,7 +362,7 @@ What used to be called your "license" is your **identity certificate** (Settings
 qTrace now writes your capture to a local draft a few seconds after every change; the panel header shows **Saved · …**, **Saving…** or **⚠ Not saved**. If QuPath crashes, reopening the image offers **Recover unsaved work**: **Restore** brings the image and the capture back exactly as they were just before the crash (a few seconds lost at most), or **Keep as unstamped session, start from the saved image** keeps what was recovered as an unstamped session. A new **Settings › Autosave** section turns this on or off and sets how often the image's work is copied for recovery — **Auto** (small images at every change; large ones after each key step, and at most every 60 s otherwise) or **Custom** — with a live **What this means for you** box saying what a crash could cost and how much disk it takes. The copy is dropped as soon as you save your work in QuPath.
 
 ### Added — Unstamped sessions are kept and shown
-Switching images, closing one or quitting QuPath without stamping no longer loses the work in between: it's written to the `.qtrace` as an **unstamped session**. The version graph draws it as a dashed hollow circle marked **Unstamped**; in the Dashboard, ✓ Validated and 🛡 refer to the last stamp, with **(+N unstamped)** when later work wasn't stamped, and the Image & Validation card and Session timeline point them out. The "Unstamped image" reminder now says **Continue — keep it as an unstamped session**.
+Switching images, closing one or quitting QuPath without stamping no longer loses the work in between: it's written to the `.qtrace` as an **unstamped session**. The version graph draws it as a dashed hollow circle marked **Unstamped**; in the Dashboard, ✓ Validated and 🛡 refer to the last stamp, with **(+N unstamped)** when later work wasn't stamped, and the Image & Validation card and Session timeline point them out. The "Unstamped image" reminder now says **Continue: keep it as an unstamped session**.
 
 ### Added — A minimal replay player, floating over the image
 **↻ Replay** now opens a compact player right over the image instead of a separate window: open a replay (a local `.qtrace` file, or a qtrace.ca ID or share link), play and pause, run one instruction at a time, see the replay's compatibility at a glance, and replay it on the open image or on every image of the project. A line under the buttons shows a spinner while the replay loads, "Ready to play" once it's loaded, the instruction running, and a closing summary: instructions applied, failures, `.qtrace` written. Drag the player anywhere over the image by its ⠿ handle and widen it by its borders; its position and width are remembered. **⤢** opens the full Player on the same replay and **⤡** comes back to the compact one — only one player is ever open.
