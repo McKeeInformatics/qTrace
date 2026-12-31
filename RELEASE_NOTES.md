@@ -1,3 +1,15 @@
+## What's new in v1.2.25
+
+### New - qTrace reads certificates 1.2
+The next version of qTrace Compliance will write certificates in format 1.2: a public proof that says nothing of the case, and beside it a sealed session holding the content.
+This version of qTrace already reads and checks them, so that a colleague's new stamps show as valid on your workstation.
+Certificates 1.0 and 1.1 are still checked as before, and stamps do not change with this version.
+
+### Upload 0.2.4 - The sealed session travels with its certificate
+**Upload** sends the sealed session of a certificate 1.2 with the record.
+If a file the certificate signs has changed since the stamp, nothing is sent and the activity log names the file.
+
+
 ## What's new in v1.2.24
 
 ### Fixed - A record cut short is never written over
