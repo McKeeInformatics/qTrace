@@ -1,0 +1,57 @@
+{
+  "metadata": {
+    "inputPadding": 0,
+    "inputResolution": {
+      "pixelWidth": {
+        "value": 1.3,
+        "unit": "µm"
+      },
+      "pixelHeight": {
+        "value": 1.3,
+        "unit": "µm"
+      },
+      "zSpacing": {
+        "value": 1.0,
+        "unit": "z-slice"
+      },
+      "timeUnit": "SECONDS",
+      "timepoints": []
+    },
+    "inputWidth": 512,
+    "inputHeight": 512,
+    "inputNumChannels": 3,
+    "outputType": "CLASSIFICATION",
+    "outputChannels": [],
+    "classificationLabels": {
+      "0": {},
+      "1": {
+        "name": "Stroma",
+        "color": [122, 143, 23]
+      }
+    }
+  },
+  "op": {
+    "type": "data.op.channels",
+    "colorTransforms": [
+      {
+        "channelName": "TRITC"
+      }
+    ],
+    "op": {
+      "type": "op.core.sequential",
+      "ops": [
+        {
+          "type": "op.filters.gaussian",
+          "sigmaX": 2.0,
+          "sigmaY": 2.0
+        },
+        {
+          "type": "op.threshold.constant",
+          "thresholds": [
+            25.5
+          ]
+        }
+      ]
+    }
+  }
+}

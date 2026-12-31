@@ -30,7 +30,21 @@ import java.util.regex.Pattern;
  * with the full-script replay path.
  */
 public record ReplayStep(int index, String type, String title, String groovyFragment,
-                         boolean validated, String sessionId, boolean skipped) {
+                         boolean validated, String sessionId, boolean skipped,
+                         ObjectClassifierFile objectClassifierFile) {
+
+    /**
+     * What a creation step stands for: one recorded version of an object classifier, put in the project when the
+     * project does not hold that exact file ({@link ObjectClassifierReplay}). {@code needed}: an instruction listed
+     * after it runs this version; when none does, the step is listed but has nothing to run.
+     */
+    public record ObjectClassifierFile(String name, String sha256, boolean needed) {}
+
+    /** An instruction (not an object classifier's creation). */
+    public ReplayStep(int index, String type, String title, String groovyFragment,
+                      boolean validated, String sessionId, boolean skipped) {
+        this(index, type, title, groovyFragment, validated, sessionId, skipped, null);
+    }
 
     /** A step the author left in the replay. */
     public ReplayStep(int index, String type, String title, String groovyFragment,
@@ -52,22 +66,32 @@ public record ReplayStep(int index, String type, String title, String groovyFrag
 
     /** Same step renumbered (e.g. after unvalidated steps were left out). */
     public ReplayStep withIndex(int newIndex) {
-        return new ReplayStep(newIndex, type, title, groovyFragment, validated, sessionId, skipped);
+        return new ReplayStep(newIndex, type, title, groovyFragment, validated, sessionId, skipped, objectClassifierFile);
     }
 
-    private static final Pattern PIXEL_CLASSIFIER = Pattern.compile(
-        "createAnnotationsFromPixelClassifier|createDetectionsFromPixelClassifier|addPixelClassifierMeasurements");
+    /** Whether this step creates an object classifier in the project rather than running an instruction. */
+    public boolean createsObjectClassifier() {
+        return objectClassifierFile != null;
+    }
+
     private static final Pattern CELL_DETECTION = Pattern.compile(
         "runPlugin\\(['\"][^'\"]*(CellDetection|WatershedCellDetection)");
-    private static final Pattern SEGMENTATION_MODEL = Pattern.compile(
-        "InstanSeg|StarDist|runInstanSeg", Pattern.CASE_INSENSITIVE);
+    private static final Pattern OBJECT_CLASSIFIER = Pattern.compile("runObjectClassifier\\s*\\(");
 
-    /** Lightweight pattern-based classification — Script / Segmentation / Pixel Classifier / Cell detection. */
+    /**
+     * Lightweight classification — Script / Segmentation / Pixel Classifier / Object Classifier / Cell detection.
+     * Plain substring searches first: a fragment can weigh 400 KB (a manual annotation carries its
+     * geometry) and a regex over it, once per step and per session, took seconds.
+     */
     public static String classify(String fragment) {
         if (fragment == null || fragment.isBlank()) return "Script";
-        if (PIXEL_CLASSIFIER.matcher(fragment).find()) return "Pixel Classifier";
-        if (SEGMENTATION_MODEL.matcher(fragment).find()) return "Segmentation";
-        if (CELL_DETECTION.matcher(fragment).find()) return "Cell detection";
+        if (fragment.contains("createAnnotationsFromPixelClassifier")
+            || fragment.contains("createDetectionsFromPixelClassifier")
+            || fragment.contains("addPixelClassifierMeasurements")) return "Pixel Classifier";
+        if (fragment.contains("runObjectClassifier") && OBJECT_CLASSIFIER.matcher(fragment).find()) return "Object Classifier";
+        String lower = fragment.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("instanseg") || lower.contains("stardist")) return "Segmentation";
+        if (fragment.contains("runPlugin(") && CELL_DETECTION.matcher(fragment).find()) return "Cell detection";
         return "Script";
     }
 

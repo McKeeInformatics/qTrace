@@ -23,9 +23,9 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Immutable snapshot of QuPath's built-in "Brightness & contrast" dialog
- * (View > Brightness/contrast — {@code qupath.lib.display.ImageDisplay}) at the moment
- * it was closed.
+ * Immutable snapshot of an image's display ({@code qupath.lib.display.ImageDisplay}: what
+ * View > Brightness/contrast shows) just after it changed, whatever changed it (the dialog,
+ * the 1-9 keys, Auto, a script). A slider drag is one record (see {@link DisplayCapture}).
  *
  * Unlike {@link MeasurementMapRecord}, this one <b>is</b> replayable: every field maps onto
  * a public {@code ImageDisplay}/{@code QuPathViewer} scripting call
@@ -33,7 +33,8 @@ import java.util.List;
  * so {@code QTraceReplayEngine} turns each captured record into a real, executable step — this
  * is what makes the final figure's appearance reproducible, not just the underlying pixel data.
  *
- * Created by ActionLogger.snapshotDisplaySettingsState(); consumed by QTraceExporter.
+ * Created by ActionLogger (through DisplayCapture); consumed by QTraceExporter, which also
+ * names its {@link DisplayView}.
  */
 public class DisplaySettingsRecord {
 

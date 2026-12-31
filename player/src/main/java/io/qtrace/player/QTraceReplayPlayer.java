@@ -48,6 +48,7 @@ import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.images.ImageData;
+import qupath.lib.io.PathIO;
 import qupath.lib.projects.Project;
 import qupath.lib.projects.ProjectImageEntry;
 
@@ -56,6 +57,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
@@ -102,6 +104,13 @@ class QTraceReplayPlayer {
     private CheckBox selectAllCheckBox;
     // Unchecks the instructions recorded only in unstamped sessions (never validated by a stamp).
     private CheckBox validatedOnlyCheckBox;
+    private CheckBox saveEachImageCheckBox;
+    private CheckBox stampEachImageCheckBox;
+    // Fewer than two Targets checked: the batch never stamps by itself, the box says so by being grey.
+    private final SimpleBooleanProperty singleTargetProperty = new SimpleBooleanProperty(true);
+    // What every image of the batch being played is stamped with; null = no automatic stamp.
+    private BatchStampDialog.BatchStamp batchStamp;
+    private final PlayerSettings settings = new PlayerSettings(PlayerSettings.defaultFile());
     // Shown only for a certificate (qtc_… ID / share link) whose .qtrace holds several sessions:
     // unchecked = replay the certified session only, checked = the image's whole history.
     // A workflow (.qtflow) is played whole or one packet at a time — see WorkflowSource.
@@ -173,7 +182,11 @@ class QTraceReplayPlayer {
     // download (classifierNames empty); a download attempt that fails outright still
     // produces a DownloadResult with every name in failed(), never a null result.
     private List<String> currentClassifierNames = List.of();
+    private java.util.Set<String> currentLoadedClassifierNames = java.util.Set.of(); // only loaded (image history): no file in the record
+    private Map<String, String> currentClassifierFingerprints = Map.of(); // name -> sha256 the record holds
     private QTraceReplayEngine.DownloadResult currentClassifierResult;
+    // Object classifiers: verified against the sha256 the .qtrace recorded; null when it records none.
+    private ObjectClassifierReplay.Result currentObjectClassifierResult;
     // Temp dir holding this load's downloaded classifier JSONs (see loadQtrace) — deleted on
     // the next load and on window close, mirroring the CLI/Dialog replay paths' own cleanup.
     private java.nio.file.Path classifierTempDir;
@@ -707,6 +720,7 @@ class QTraceReplayPlayer {
             java.nio.file.Path[] leakGuard = new java.nio.file.Path[1];
             try {
                 String qtraceJson = QTraceReplayEngine.downloadQtrace(source);
+                Platform.runLater(() -> infoLabel.setText("Reading the record…"));
                 sourceQtraceHash = io.qtrace.chain.Hashing.sha256Hex(qtraceJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 qtraceBaseName = baseNameOf(source);
                 replaySource = source;
@@ -720,6 +734,8 @@ class QTraceReplayPlayer {
                 // so restoration blocks — and the "Pixel Classifiers" pre-check row — reflect
                 // what actually landed on disk rather than being silently skipped.
                 List<String> classifierNames = QTraceReplayEngine.extractClassifierNames(qtraceJson);
+                java.util.Set<String> loadedClassifierNames = QTraceReplayEngine.extractLoadedClassifierNames(qtraceJson);
+                Map<String, String> classifierFingerprints = QTraceReplayEngine.pixelClassifierFingerprints(qtraceJson);
                 java.nio.file.Path newClassifierDir = null;
                 QTraceReplayEngine.DownloadResult classifierResult = null;
                 if (!classifierNames.isEmpty()) {
@@ -727,9 +743,9 @@ class QTraceReplayPlayer {
                         String certId = QTraceReplayEngine.extractCertId(source);
                         newClassifierDir = java.nio.file.Files.createTempDirectory("qtrace_player_classifiers_");
                         leakGuard[0] = newClassifierDir;
-                        // A workflow keeps its classifiers in a folder beside it; a certificate's are downloaded.
+                        // A workflow, or a .qtrace received with its .files folder, keeps its classifiers beside it; a certificate's are downloaded.
                         // (A workflow opened by its ID is downloaded like a certificate's.)
-                        classifierResult = WorkflowSource.isWorkflow(qtraceJson) && RecordSource.parse(source).local()
+                        classifierResult = WorkflowSource.keepsClassifiersBeside(source, qtraceJson)
                             ? WorkflowSource.copyClassifiers(source, classifierNames, newClassifierDir)
                             : QTraceReplayEngine.downloadClassifiers(certId, newClassifierDir);
                     } catch (Exception dlEx) {
@@ -738,6 +754,17 @@ class QTraceReplayPlayer {
                             allFailed.put(name, dlEx.getMessage() != null ? dlEx.getMessage() : dlEx.getClass().getSimpleName());
                         classifierResult = new QTraceReplayEngine.DownloadResult(List.of(), allFailed);
                     }
+                }
+                // Object classifiers: the copy beside the .qtrace, checked against its recorded sha256. Every
+                // version goes in the temp folder: the preamble is rebuilt for whichever sessions get chosen.
+                ObjectClassifierReplay.Result objectClassifierResult = null;
+                if (!ObjectClassifierReplay.versions(qtraceJson).isEmpty()) {
+                    if (newClassifierDir == null) {
+                        newClassifierDir = java.nio.file.Files.createTempDirectory("qtrace_player_classifiers_");
+                        leakGuard[0] = newClassifierDir;
+                    }
+                    objectClassifierResult = ObjectClassifierReplay.resolve(source, qtraceJson, newClassifierDir,
+                        QTraceReplayEngine.extractCertId(source), QTraceReplayEngine::downloadObjectClassifiers);
                 }
                 java.nio.file.Path classifierDir = newClassifierDir;
 
@@ -774,11 +801,15 @@ class QTraceReplayPlayer {
 
                 java.nio.file.Path finalClassifierDir = newClassifierDir;
                 QTraceReplayEngine.DownloadResult finalClassifierResult = classifierResult;
+                ObjectClassifierReplay.Result finalObjectClassifierResult = objectClassifierResult;
                 Platform.runLater(() -> {
                     deleteClassifierTempDir(); // drop the previous load's temp dir before adopting this one
                     classifierTempDir = finalClassifierDir;
                     currentClassifierNames = classifierNames;
+                    currentLoadedClassifierNames = loadedClassifierNames;
+                    currentClassifierFingerprints = classifierFingerprints;
                     currentClassifierResult = finalClassifierResult;
+                    currentObjectClassifierResult = finalObjectClassifierResult;
                     loadingSpinner.setVisible(false);
                     loadingSpinner.setManaged(false);
                     this.loadedQtraceJson = qtraceJson;
@@ -834,14 +865,19 @@ class QTraceReplayPlayer {
                     activeTargetRow = null;
                     rebuildTargetNodes();
                 });
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
+                // Throwable, not Exception: an OutOfMemoryError on a very large record used to kill
+                // this thread silently and leave the spinner turning for ever.
                 if (leakGuard[0] != null) deleteTempDir(leakGuard[0]);
+                String reason = ex.getMessage() != null ? ex.getMessage()
+                    : ex instanceof OutOfMemoryError ? "Not enough memory to read this record"
+                    : ex.getClass().getSimpleName();
                 Platform.runLater(() -> {
                     loadingSpinner.setVisible(false);
                     loadingSpinner.setManaged(false);
-                    infoLabel.setText("✗ " + ex.getMessage());
+                    infoLabel.setText("✗ " + reason);
                     setPrecheckVisible(false);
-                    setPhase(MiniPlayerStatus.Phase.LOAD_ERROR, ex.getMessage());
+                    setPhase(MiniPlayerStatus.Phase.LOAD_ERROR, reason);
                 });
             }
         }, "qtrace-player-load").start();
@@ -884,7 +920,8 @@ class QTraceReplayPlayer {
             .collect(Collectors.toList());
 
         List<PlaylistRow> built = steps.stream().map(step -> {
-            boolean incompatible = missingNames.stream().anyMatch(name ->
+            // Creating an object classifier file needs no extension: its own script is never "incompatible"
+            boolean incompatible = !step.createsObjectClassifier() && missingNames.stream().anyMatch(name ->
                 step.groovyFragment().toLowerCase().contains(name)
                 || step.title().toLowerCase().contains(name));
             return new PlaylistRow(step, incompatible);
@@ -919,8 +956,10 @@ class QTraceReplayPlayer {
             : QTraceReplayEngine.extractMeasurementMapSteps(loadedQtraceJson, scope);
         preambleRunPreambleText = QTraceReplayEngine.buildPreambleScript(loadedQtraceJson, classifierTempDir, scope);
         populateRows(steps, mmSteps, currentCompat);
-        if (currentPreflightInfo != null)
+        if (currentPreflightInfo != null) {
             infoLabel.setText(infoText(currentPreflightInfo, steps.size(), currentCompat, scope));
+            renderPrecheck(currentPreflightInfo, currentCompat);   // the classifiers it needs follow the instructions listed
+        }
         setTransportEnabled(!steps.isEmpty());
         cursor = 0;
         refreshPacketStrip();
@@ -1150,7 +1189,7 @@ class QTraceReplayPlayer {
     }
 
     private static int countSessions(String qtraceJson) {
-        com.google.gson.JsonObject root = com.google.gson.JsonParser.parseString(qtraceJson).getAsJsonObject();
+        com.google.gson.JsonObject root = QTraceReplayEngine.parseRoot(qtraceJson);
         return root.has("sessions") && root.get("sessions").isJsonArray() ? root.getAsJsonArray("sessions").size() : 0;
     }
 
@@ -1226,6 +1265,34 @@ class QTraceReplayPlayer {
         filterRow.setAlignment(Pos.CENTER_LEFT);
         filterRow.setPadding(new Insets(8, 10, 6, 10));
 
+        saveEachImageCheckBox = new CheckBox("Save each image before moving to the next");
+        saveEachImageCheckBox.setId("save-each-image");
+        Theme.text(saveEachImageCheckBox, TEXT_SUB);
+        saveEachImageCheckBox.setFont(Font.font("System", 11));
+        Tooltip.install(saveEachImageCheckBox, new Tooltip(
+            "When a batch moves to the next Target (and after the last one), save the work on the image it leaves,"
+          + " so the replayed annotations and objects stay in the project.\n"
+          + "An image where a step failed is not saved: its changes are dropped when the batch moves on. An image outside a project is saved only to its own"
+          + " .qpdata file, if it already has one (File > Save As)."));
+        saveEachImageCheckBox.setSelected(settings.saveOnTargetChange());
+        saveEachImageCheckBox.setOnAction(e -> settings.setSaveOnTargetChange(saveEachImageCheckBox.isSelected()));
+        saveEachImageCheckBox.disableProperty().bind(runningProperty);
+        stampEachImageCheckBox = new CheckBox("Stamp each image (2 or more Targets)");
+        stampEachImageCheckBox.setId("stamp-each-image");
+        Theme.text(stampEachImageCheckBox, TEXT_SUB);
+        stampEachImageCheckBox.setFont(Font.font("System", 11));
+        Tooltip.install(stampEachImageCheckBox, new Tooltip(
+            "With two or more Targets, each image gets a stamped .qtrace once its instructions have run,"
+          + " as Import does for a whole project.\n"
+          + "Validator, scope and confidence are asked once, when the batch starts."
+          + " An image where a step failed keeps an unstamped .qtrace."));
+        stampEachImageCheckBox.setSelected(settings.stampOnTargetChange());
+        stampEachImageCheckBox.setOnAction(e -> settings.setStampOnTargetChange(stampEachImageCheckBox.isSelected()));
+        stampEachImageCheckBox.disableProperty().bind(runningProperty.or(singleTargetProperty));
+        VBox saveRow = new VBox(4, saveEachImageCheckBox, stampEachImageCheckBox);
+        saveRow.setAlignment(Pos.CENTER_LEFT);
+        saveRow.setPadding(new Insets(0, 10, 6, 10));
+
         targetRowsBox = new VBox(0);
         targetScrollPane = new ScrollPane(targetRowsBox);
         targetScrollPane.setFitToWidth(true);
@@ -1235,7 +1302,7 @@ class QTraceReplayPlayer {
           + "-fx-border-color: " + BORDER + "; -fx-border-radius: 4;");
         VBox.setVgrow(targetScrollPane, Priority.ALWAYS);
 
-        targetDetailBox = new VBox(0, filterRow, targetScrollPane);
+        targetDetailBox = new VBox(0, filterRow, saveRow, targetScrollPane);
         targetDetailBox.setStyle(
             "-fx-background-color: " + SURFACE + "; -fx-border-color: " + BORDER + ";"
           + "-fx-border-radius: 4; -fx-background-radius: 4;");
@@ -1269,7 +1336,8 @@ class QTraceReplayPlayer {
     // is tiny (just its scrollbar chrome), so without an explicit floor the SplitPane divider
     // was free to leave the freshly-expanded list at whatever sliver of space it already had
     // (as little as 1-2 rows) instead of opening up to a usable size.
-    private static final double TARGET_EXPANDED_MIN_HEIGHT = 172;
+    // Header 34 + filter 40 + the Save and Stamp boxes 46 + four image rows 116.
+    private static final double TARGET_EXPANDED_MIN_HEIGHT = 236;
 
     private void setConsoleExpanded(boolean expanded) {
         if (consoleExpanded == expanded) return;
@@ -1406,6 +1474,7 @@ class QTraceReplayPlayer {
     }
 
     private void updateTargetHeaderSummary() {
+        singleTargetProperty.set(targetRows.stream().filter(r -> r.selected().get()).count() < 2);
         if (targetRows.isEmpty()) {
             targetHeaderText.setText("Target image(s) — Select at least one image");
         } else if (targetRows.size() == 1 && targetRows.get(0).entry() == null) {
@@ -1496,6 +1565,20 @@ class QTraceReplayPlayer {
         }, "qtrace-precheck-rerun").start();
     }
 
+    /** Whether the open project has this pixel classifier, byte for byte the file the record fingerprinted. */
+    private boolean projectHasRecordedClassifier(String name) {
+        String recorded = currentClassifierFingerprints.get(name);
+        var project = qupath.getProject();
+        if (recorded == null || project == null || project.getPath() == null) return false;
+        try {
+            java.nio.file.Path f = project.getPath().getParent().resolve("classifiers").resolve("pixel_classifiers").resolve(name + ".json");
+            return java.nio.file.Files.isRegularFile(f)
+                && recorded.equals(io.qtrace.chain.Hashing.sha256Hex(java.nio.file.Files.readAllBytes(f)));
+        } catch (java.io.IOException | java.nio.file.InvalidPathException e) {
+            return false;
+        }
+    }
+
     private void renderPrecheck(QTraceReplayEngine.PreflightInfo info, QTracePreflightDialog.CompatResult compat) {
         precheckDetailBox.getChildren().clear();
 
@@ -1579,22 +1662,49 @@ class QTraceReplayPlayer {
             classifiersDot = "🟡";
             classifiersColor = PEACH;
             classifiersText = "Not checked yet";
-        } else if (currentClassifierResult.failed().isEmpty()) {
-            classifiersOk = true;
-            classifiersDot = "🟢";
-            classifiersColor = GREEN;
-            classifiersText = "All present locally (" + currentClassifierResult.succeeded().size() + ")";
         } else {
-            classifiersOk = false;
-            classifiersDot = "🔴";
-            classifiersColor = RED;
-            classifiersText = currentClassifierResult.failed().size() + " missing — "
-                + String.join(", ", currentClassifierResult.failed().keySet());
+            // A classifier the record only loaded (the image's history used it) has no file in the record: it is
+            // needed only when a listed instruction uses it, and then this project's copy does if it is the same file.
+            var verdict = QTraceReplayEngine.pixelClassifierVerdict(currentClassifierResult.failed(),
+                currentLoadedClassifierNames, rows.stream().map(r -> r.step.groovyFragment()).toList(),
+                this::projectHasRecordedClassifier);
+            classifiersOk = verdict.missing().isEmpty();
+            classifiersDot = classifiersOk ? "🟢" : "🔴";
+            classifiersColor = classifiersOk ? GREEN : RED;
+            if (!classifiersOk) {
+                classifiersText = verdict.missing().size() + " missing — " + String.join(", ", verdict.missing().keySet());
+            } else if (verdict.inProject().isEmpty() && verdict.notReplayed().isEmpty()) {
+                classifiersText = "All present locally (" + currentClassifierResult.succeeded().size() + ")";
+            } else if (verdict.inProject().isEmpty() && currentClassifierResult.succeeded().isEmpty()) {
+                classifiersText = "None required (" + verdict.notReplayed().size() + " only loaded from the image history: "
+                    + String.join(", ", verdict.notReplayed()) + ")";
+            } else {
+                List<String> parts = new ArrayList<>();
+                if (!currentClassifierResult.succeeded().isEmpty())
+                    parts.add(currentClassifierResult.succeeded().size() + " present locally");
+                if (!verdict.inProject().isEmpty())
+                    parts.add(verdict.inProject().size() + " already in this project: " + String.join(", ", verdict.inProject()));
+                if (!verdict.notReplayed().isEmpty())
+                    parts.add(verdict.notReplayed().size() + " only loaded from the image history, not replayed: "
+                        + String.join(", ", verdict.notReplayed()));
+                classifiersText = String.join("; ", parts);
+            }
         }
         precheckDetailBox.getChildren().add(precheckRow(classifiersDot, "Pixel Classifiers",
             classifiersText, classifiersColor));
 
-        boolean allOk = extensionsOk && modelsOk && versionOk && classifiersOk;
+        // Object classifiers: shown only when the record has some; each is checked against its recorded sha256.
+        boolean objectClassifiersOk = true;
+        if (currentObjectClassifierResult != null && !currentObjectClassifierResult.none()) {
+            var oc = currentObjectClassifierResult;
+            objectClassifiersOk = oc.level() == ObjectClassifierReplay.Level.OK;
+            precheckDetailBox.getChildren().add(precheckRow(
+                switch (oc.level()) { case OK -> "🟢"; case WARN -> "🟡"; case BAD -> "🔴"; },
+                "Object Classifiers", oc.summary(),
+                switch (oc.level()) { case OK -> GREEN; case WARN -> PEACH; case BAD -> RED; }));
+        }
+
+        boolean allOk = extensionsOk && modelsOk && versionOk && classifiersOk && objectClassifiersOk;
         precheckHeaderText.setText(allOk ? "✓ Check OK" : "⚠ Check your configuration");
         Theme.text(precheckHeaderText, allOk ? GREEN : PEACH);
 
@@ -1844,7 +1954,8 @@ class QTraceReplayPlayer {
             // A workflow's instructions carry no stamp by nature: they are not marked as unvalidated work.
             boolean plain = row.step.validated() || workflowLoaded;
             Label titleLbl = new Label((plain ? "" : "◌ ") + row.step.title());
-            Theme.text(titleLbl, skipped ? MUTED : plain ? TEXT : PEACH);
+            // Greyed like a row taken out: a classifier's creation that no instruction needs runs nothing
+            Theme.text(titleLbl, skipped || (!row.step.isExecutable() && row.step.createsObjectClassifier()) ? MUTED : plain ? TEXT : PEACH);
             titleLbl.setFont(Font.font("System", 11));
             titleLbl.setTextOverrun(OverrunStyle.ELLIPSIS);
             titleLbl.setMinWidth(0);
@@ -1882,17 +1993,29 @@ class QTraceReplayPlayer {
                     + (row.step.sessionId() != null ? " (session " + row.step.sessionId().substring(0,
                         Math.min(8, row.step.sessionId().length())) + ")" : "")));
             Label stepLbl = rowLabel(row.step.index() + " / " + total, TEXT_SUB, stepColWidth);
+            // A classifier's creation with nothing to run is not a gap in the replay: no instruction uses that version
+            boolean notNeeded = !executable && row.step.createsObjectClassifier();
             Label statusLbl = rowLabel(
                 skipped ? "Excluded by the author"
+                    : notNeeded ? "Not needed"
                     : !executable ? "⚠ Not replayable — execute manually"
                     : row.flaggedIncompatible ? "Skipped (incompatible)" : "—",
-                skipped ? MUTED : !executable || row.flaggedIncompatible ? PEACH : MUTED, statusColWidth);
+                skipped || notNeeded ? MUTED : !executable || row.flaggedIncompatible ? PEACH : MUTED, statusColWidth);
+            if (notNeeded)
+                Tooltip.install(statusLbl, new Tooltip("No instruction of this replay runs this version of the classifier:"
+                    + " nothing is written to the project"));
+            if (row.step.createsObjectClassifier() && !executable)
+                Tooltip.install(titleLbl, new Tooltip(row.step.title() + "\nNo instruction of this replay runs this version: nothing is written"));
+            else if (row.step.createsObjectClassifier())
+                Tooltip.install(titleLbl, new Tooltip(row.step.title() + "\nPuts the recorded file (sha256 " + row.step.objectClassifierFile().sha256().substring(0, 12)
+                    + ") in the project, only if the project does not already hold this exact file."
+                    + " A different file of that name is kept aside, never overwritten."));
             Label timerLbl = rowLabel("—", MUTED, timerColWidth);
 
             HBox node = new HBox(10, cb, typeLbl, titleCell, stepLbl, statusLbl, timerLbl);
             node.setAlignment(Pos.CENTER_LEFT);
             node.setPadding(new Insets(2, 10, 2, 10));
-            node.setStyle(baseStyle);
+            node.setStyle(rowStyle(baseStyle, false));
             if (skipped) node.setOpacity(0.5);
 
             // Rows don't move the cursor: the replay runs strictly in playlist order (the
@@ -1952,6 +2075,7 @@ class QTraceReplayPlayer {
     private String typeColor(String type) {
         return switch (type) {
             case "Pixel Classifier" -> BLUE;
+            case "Object Classifier" -> PEACH; // the Logbook's colour for a classifier event
             case "Segmentation"     -> PEACH;
             case "Cell detection"   -> GREEN;
             case "Measurement Map"  -> PEACH; // display-only / not scriptable — same warning tone as Segmentation
@@ -1960,15 +2084,33 @@ class QTraceReplayPlayer {
         };
     }
 
+    /** The status of a row that ran: what a classifier's creation did ("Created", "Already in project"...), else done. */
+    static String doneText(ReplayStep step, ReplayExecutor.StepResult result) {
+        String note = step.createsObjectClassifier() ? result.note() : null;
+        if (note == null) return "Execution completed";
+        if (note.startsWith("already")) return "Already in project";
+        if (note.startsWith("replaced")) return "Replaced, old kept";
+        if (note.startsWith("created")) return "Created";
+        return "Execution completed";
+    }
+
+    /**
+     * A row's style. Every row has the 3 px left border, transparent unless it is the current step: a bar that only
+     * the current row had would push its checkbox, eye, title and timer 3 px to the right of the others.
+     */
+    static String rowStyle(String base, boolean current) {
+        return base + "-fx-border-color: " + (current ? BLUE : "transparent") + "; -fx-border-width: 0 0 0 3;";
+    }
+
     private void highlightRow(PlaylistRow row) {
         if (highlighted != null) {
             RowView prev = rowViews.get(highlighted);
-            if (prev != null) prev.node.setStyle(prev.baseStyle);
+            if (prev != null) prev.node.setStyle(rowStyle(prev.baseStyle, false));
         }
         highlighted = row;
         RowView rv = rowViews.get(row);
         if (rv != null) {
-            rv.node.setStyle(rv.baseStyle + "-fx-border-color: " + BLUE + "; -fx-border-width: 0 0 0 3;");
+            rv.node.setStyle(rowStyle(rv.baseStyle, true));
         }
         refreshPacketStrip();
     }
@@ -2115,12 +2257,20 @@ class QTraceReplayPlayer {
      */
     private void togglePlay() {
         if (playing) { playing = false; playBtn.setText("▶"); return; }
-        if (cursor >= rows.size() && activeBatch == null) return;
+        if (rows.isEmpty()) return;
+        if (cursor >= rows.size() && activeBatch == null) rewindFinishedRun();
         if (activeBatch != null) { resumeBatch(); return; }
         List<TargetRow> checked = new ArrayList<>(targetRows.stream().filter(r -> r.selected().get()).toList());
         if (checked.isEmpty()) {
             new Alert(Alert.AlertType.INFORMATION, "Select a Target to execute the instructions.").showAndWait();
             return;
+        }
+        batchStamp = null;
+        if (stampEachImageCheckBox.isSelected() && checked.size() >= 2) {
+            Optional<BatchStampDialog.BatchStamp> stamp = BatchStampDialog.ask(
+                stage != null && stage.isShowing() ? stage : qupath.getStage(), checked.size(), qtraceBaseName);
+            if (stamp.isEmpty()) return; // Cancel: the batch does not start
+            batchStamp = stamp.get();
         }
         moveActiveImageFirst(checked);
         // Steps already run with ▶│ on the open image are not replayed — Play carries on from there.
@@ -2152,6 +2302,32 @@ class QTraceReplayPlayer {
         TargetRow target = targets.get(index);
         openTargetAndWait(target).thenRun(() -> Platform.runLater(() ->
             runPlayLoop(() -> runBatch(targets, index + 1, true))));
+    }
+
+    /**
+     * The last run went to the end: Play replays the record or workflow that is open, from its
+     * first instruction, as a new run (its own log, a new trace on each Target). The instructions
+     * checked or unchecked stay as they are; their statuses start again from blank.
+     */
+    private void rewindFinishedRun() {
+        for (PlaylistRow r : rows) r.result = null;
+        if (logWriter != null) { try { logWriter.close(); } catch (Exception ignored) {} }
+        logWriter = null;          // startNewRun() opens the new run's log at its first instruction
+        runningRow = null;
+        recorder = null;           // a new replay session on each Target
+        recorderImage = null;
+        traceExportPending = false;
+        pendingStamp = null;
+        preambleRun = false;
+        cursor = 0;
+        highlighted = null;
+        stampBtn.setDisable(true);
+        applyGrayStamp();
+        setLogsButtonState(false);
+        resetMilestone();
+        rebuildPlaylistNodes();
+        refreshPacketStrip();
+        logArea.appendText("\n=== Replay again: " + qtraceBaseName + " ===\n");
     }
 
     private void resetRunCounters() {
@@ -2258,6 +2434,7 @@ class QTraceReplayPlayer {
                 targetFilterToChecked = false; activeTargetRow = null; rebuildTargetNodes();
                 onRunFinished();
                 exportTargetTrace();
+                if (activeBatch != null) saveCurrentTarget(activeBatch.get(activeBatchIndex), false, false); // says why it is not saved
                 lastImageCount = currentBatchIndex != null ? currentBatchIndex : 1;
                 activeBatch = null;
                 setPhase(MiniPlayerStatus.Phase.DONE, null);
@@ -2273,6 +2450,7 @@ class QTraceReplayPlayer {
     /** @param resetCursor false only to carry on from steps already run (▶│) on the first target. */
     private void runBatch(List<TargetRow> targets, int index, boolean resetCursor) {
         boolean stoppedEarly = !playing;
+        if (index > 0) saveCurrentTarget(targets.get(index - 1), stoppedEarly, index < targets.size());
         if (stoppedEarly || index >= targets.size()) {
             boolean fullyDone = !stoppedEarly; // reached here via exhausting targets, not a pause/decline
             if (fullyDone) { activeBatch = null; lastImageCount = targets.size(); }
@@ -2310,6 +2488,62 @@ class QTraceReplayPlayer {
             setPhase(MiniPlayerStatus.Phase.RUNNING, null);
             runPlayLoop(() -> runBatch(targets, index + 1, true));
         }));
+    }
+
+    /**
+     * Saves the image the batch is leaving, before the next one replaces it (or at the end of the
+     * batch, for the last one). Same rule as Core's Stamp: a project image through its entry, a
+     * file-backed one to its file; an image outside any project that was never saved is left
+     * alone, and so is any image that is not {@code played} (its open failed or timed out: the
+     * steps then ran on whatever was on screen). A failed save is reported, never fatal: the
+     * batch goes on. FX thread.
+     */
+    private void saveCurrentTarget(TargetRow played, boolean interrupted, boolean movingOn) {
+        ImageData<BufferedImage> data = qupath.getImageData();
+        boolean failed = rows.stream().anyMatch(r -> r.result != null
+            && r.result.status() == ReplayExecutor.Status.FAILED);
+        PlayerAutoSave.Decision decision = PlayerAutoSave.decide(
+            settings.saveOnTargetChange(), data != null, data != null && isTargetActive(played), failed, interrupted, movingOn);
+        switch (decision) {
+            case SAVE -> {}
+            case OFF -> { return; }
+            case INTERRUPTED -> { batchNote("Not saved - the batch was paused before moving on: " + played.displayName()); return; }
+            case NO_IMAGE -> { batchNote("Not saved - no image is open"); return; }
+            case NOT_TARGET -> { batchNote("Not saved - the image on screen is not " + played.displayName()); return; }
+            case TARGET_FAILED -> { batchNote("Not saved - a step failed on " + played.displayName()); return; }
+            case DISCARD_FAILED -> {
+                // The image file keeps its state from before the replay; the .qtrace already says what failed.
+                data.setChanged(false);
+                batchNote("Not saved - a step failed on " + played.displayName() + ", changes discarded");
+                return;
+            }
+        }
+        Project<BufferedImage> project = qupath.getProject();
+        ProjectImageEntry<BufferedImage> entry = project != null ? project.getEntry(data) : null;
+        String name = entry != null ? entry.getImageName() : played.displayName();
+        try {
+            if (entry != null) {
+                entry.saveImageData(data);
+                project.syncChanges();
+            } else if (data.getLastSavedPath() != null) {
+                PathIO.writeImageData(java.nio.file.Path.of(data.getLastSavedPath()), data);
+            } else {
+                batchNote("Not saved - " + name + " is not in a project and was never saved (File > Save As first)");
+                return;
+            }
+            if (data.isChanged()) data.setChanged(false);
+            batchNote("Saved " + name);
+        } catch (Exception e) {
+            batchNote("Could not save " + name + ": " + e.getMessage());
+        }
+    }
+
+    /** One line about the save, in the console and at the tail of the log file. */
+    private void batchNote(String note) {
+        logArea.appendText(note + "\n");
+        if (logWriter != null) {
+            try { logWriter.appendNote(note); } catch (Exception ignored) {}
+        }
     }
 
     /**
@@ -2352,11 +2586,22 @@ class QTraceReplayPlayer {
             // run, so it never reaches the executor at all: no startNewRun(), no StepResult, no
             // log entry. Its status label (see rebuildPlaylistNodes()) is a fixed "Not replayable"
             // message, not execution-driven, so it must be left alone here.
+            // The play loop calls this from the executor's thread after the previous step: the row is drawn on
+            // the FX thread, or the scene graph throws and the loop stops silently there (a row with nothing to
+            // run in the middle of the list - an object classifier no instruction runs - stalled the replay).
             cursor++;
-            highlightRow(row);
-            scrollToRow(row);
-            bumpMilestoneProgress();
-            return java.util.concurrent.CompletableFuture.completedFuture(null);
+            java.util.concurrent.CompletableFuture<Void> shown = new java.util.concurrent.CompletableFuture<>();
+            Runnable show = () -> {
+                try {
+                    highlightRow(row);
+                    scrollToRow(row);
+                    bumpMilestoneProgress();
+                } finally {
+                    shown.complete(null);
+                }
+            };
+            if (Platform.isFxApplicationThread()) show.run(); else Platform.runLater(show);
+            return shown;
         }
         // A fresh run starts at row 0 normally, but a click can also reposition the cursor
         // mid-list — guard against acting with no executor/log yet in that case too. Jumping
@@ -2431,12 +2676,48 @@ class QTraceReplayPlayer {
     private void exportTargetTrace() {
         if (!traceExportPending || recorderImage == null || logger.getCurrentImageData() != recorderImage) return;
         traceExportPending = false;
+        if (stampTargetTrace()) return;
         try {
             java.nio.file.Path out = QTraceController.exportUnstamped(qupath, logger);
             runTraces++;
             logArea.appendText("=== .qtrace written for this image: " + out + " ===\n");
         } catch (Exception e) {
             logArea.appendText("(.qtrace export failed: " + e.getMessage() + ")\n");
+        }
+    }
+
+    /**
+     * In a batch of two or more Targets with "Stamp each image": writes the target's .qtrace
+     * stamped, as Import does ({@link QTraceController#programmaticExport}). False when it did
+     * not (box off, one Target, a failed step, nothing recorded, a stamp that failed): the
+     * caller then writes it unstamped, as for any replay. FX thread.
+     */
+    private boolean stampTargetTrace() {
+        BatchStampDialog.BatchStamp stamp = batchStamp;
+        if (stamp == null || activeBatch == null) return false;
+        TargetRow played = activeBatch.get(activeBatchIndex);
+        QTraceController controller = QTraceController.current();
+        boolean attached = controller != null && controller.getLogger() == logger;
+        boolean failed = rows.stream().anyMatch(r -> r.result != null
+            && r.result.status() == ReplayExecutor.Status.FAILED);
+        PlayerAutoStamp.Decision decision = PlayerAutoStamp.decide(true, activeBatch.size(),
+            attached && isTargetActive(played), logger.hasSteps(), failed);
+        switch (decision) {
+            case STAMP -> {}
+            case OFF, SINGLE_TARGET -> { return false; }
+            case NOT_TARGET -> { batchNote("Not stamped - the image on screen is not " + played.displayName()); return false; }
+            case NO_STEPS -> { batchNote("Not stamped - nothing was recorded on " + played.displayName()); return false; }
+            case TARGET_FAILED -> { batchNote("Not stamped - a step failed on " + played.displayName()); return false; }
+        }
+        try {
+            String file = controller.programmaticExport(stamp.validator(), stamp.scope(), stamp.confidence(), stamp.notes());
+            runTraces++;
+            logArea.appendText("=== .qtrace written and stamped for this image: " + file + " ===\n");
+            batchNote("Stamped " + played.displayName() + " - validated by " + stamp.validator());
+            return true;
+        } catch (Exception e) {
+            batchNote("Could not stamp " + played.displayName() + ": " + e.getMessage());
+            return false;
         }
     }
 
@@ -2459,8 +2740,10 @@ class QTraceReplayPlayer {
         if (rv != null) {
             switch (result.status()) {
                 case OK -> {
-                    rv.statusLabel.setText("✅ Execution completed");
+                    rv.statusLabel.setText("✅ " + doneText(row.step, result));
                     Theme.text(rv.statusLabel, GREEN);
+                    if (row.step.createsObjectClassifier() && result.note() != null)
+                        Tooltip.install(rv.statusLabel, new Tooltip("Object classifier " + row.step.objectClassifierFile().name() + ": " + result.note()));
                     rv.timerLabel.setText(formatDuration(result.durationMs()));
                     Theme.text(rv.timerLabel, TEXT_SUB);
                 }
@@ -2479,8 +2762,9 @@ class QTraceReplayPlayer {
         highlightRow(row);
         scrollToRow(row);
 
-        String line = String.format("[Step %d] %-16s %-30s %s (%dms)",
-            row.step.index(), row.step.type(), row.step.title(), result.status(), result.durationMs());
+        String line = String.format("[Step %d] %-16s %-30s %s (%dms)%s",
+            row.step.index(), row.step.type(), row.step.title(), result.status(), result.durationMs(),
+            result.note() != null ? " - " + result.note() : "");
         logArea.appendText(line + "\n");
 
         try {
@@ -2716,6 +3000,11 @@ class QTraceReplayPlayer {
      */
     private void setRunningOverlay(boolean running) {
         runningProperty.set(running);
+        // A batch of two or more Targets opens the images itself: Core's "wasn't stamped" question
+        // would stop it at every image until someone answers. Held while it runs, back once it ends or pauses.
+        QTraceController controller = QTraceController.current();
+        if (controller != null) controller.holdStampReminder(running
+            && currentBatchTargetNames != null && currentBatchTargetNames.size() >= 2);
         runningSpinner.setVisible(running);
         runningSpinner.setManaged(running);
     }

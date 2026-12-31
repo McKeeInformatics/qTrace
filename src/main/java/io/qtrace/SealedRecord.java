@@ -38,11 +38,12 @@ import java.util.Arrays;
  *   certs/&lt;certId&gt;.qtsession           the sealed session in clear: the working copy QuPath reads
  *   certs/&lt;certId&gt;.sealed/             the record as it leaves the workstation, ciphertext only (age v1):
  *       session.age                     the sealed session, the bytes the certificate signs
- *       thumbnail.age, annotations.age, classifier-&lt;n&gt;.age, import-&lt;n&gt;.age
+ *       thumbnail.age, annotations.age, classifier-&lt;n&gt;.age, object-classifier-&lt;n&gt;.age, import-&lt;n&gt;.age
  *       record.qtrace.age               the .qtrace as it was at the stamp (not signed: it changes after)
  * </pre>
  * The names are opaque: what a file is called is inside the encrypted session ({@code file_names},
- * {@code plain_files}). The files the user works with (the .qtrace, thumbnail, GeoJSON, classifiers)
+ * {@code plain_files}). The images of the earlier stamps are not in it: each belongs to its own stamp,
+ * and is never sent with an encrypted record. The files the user works with (the .qtrace, thumbnail, GeoJSON, classifiers)
  * stay as they were, in clear, where they always were.
  */
 public final class SealedRecord {
@@ -74,7 +75,7 @@ public final class SealedRecord {
         return switch (role) {
             case "thumbnail" -> "thumbnail.age";
             case "geojson" -> "annotations.age";
-            case "classifier", "import" -> {
+            case "classifier", "object-classifier", "import" -> {
                 if (rank < 1) throw new IllegalArgumentException("a rank starts at 1");
                 yield role + "-" + rank + ".age";
             }

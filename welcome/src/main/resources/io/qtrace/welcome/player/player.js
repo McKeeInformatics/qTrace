@@ -163,6 +163,16 @@
     logbook: '<circle cx="12" cy="12" r="3" fill="currentColor"/>' +
       '<path d="M7.62 7.62A6.2 6.2 0 0 0 7.62 16.38M16.38 16.38A6.2 6.2 0 0 0 16.38 7.62" ' + S + ' stroke-width="1.7"/>' +
       '<path d="M4.34 5.57A10 10 0 0 0 4.34 18.43M19.66 18.43A10 10 0 0 0 19.66 5.57" ' + S + ' stroke-width="1.5"/>',
+    // Views (ViewExtension.icon): an eye - each annotator's display of an image.
+    view: '<path d="M3 12Q12 3.5 21 12Q12 20.5 3 12Z" ' + S + ' stroke-width="1.7"/>' +
+      '<circle cx="12" cy="12" r="3.2" ' + S + ' stroke-width="1.7"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/>',
+    // Export zip (ZipExtension.icon): a box with a zipper down its middle.
+    zip: '<rect x="4.5" y="3" width="15" height="18" rx="2" ' + S + ' stroke-width="1.6"/>' +
+      '<polyline points="10.6,5.5 13.4,7.4 10.6,9.3 13.4,11.2" ' + S + ' stroke-width="1.5"/>' +
+      '<rect x="10" y="13" width="4" height="5" rx="1" ' + S + ' stroke-width="1.5"/>',
+    // qPlume (Sirona's client module): a quill over a wave of ink.
+    qplume: '<path d="M20.5 2.8C14.6 3.4 10 8 9.2 15L10.4 15.9C16 14.6 19.8 9.6 20.5 2.8Z" ' + S + ' stroke-width="1.6"/>' +
+      '<path d="M17.6 6.2L5.6 18.6" ' + S + ' stroke-width="1.5"/><path d="M3.4 21C4.8 19.9 5.9 21.7 7.4 20.9C8.8 20.1 9.9 20.2 11.2 20.8" ' + S + ' stroke-width="1.3"/>',
     security: '<path d="M12 3L19 6V11C19 15.4 16 19 12 21C8 19 5 15.4 5 11V6Z" ' + S + ' stroke-width="1.7"/>' +
       '<circle cx="12" cy="10.4" r="1.9" ' + S + ' stroke-width="1.5"/><line x1="12" y1="12.3" x2="12" y2="15.4" ' + S + ' stroke-width="1.5"/>',
     compliance: '<path d="M12 3L19 6V11C19 15.4 16 19 12 21C8 19 5 15.4 5 11V6Z" ' + S + ' stroke-width="1.7"/>' +

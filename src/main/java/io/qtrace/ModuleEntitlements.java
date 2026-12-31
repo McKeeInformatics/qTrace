@@ -114,8 +114,7 @@ public final class ModuleEntitlements {
             new TreeSet<>(modules).forEach(arr::add);
             JsonObject o = new JsonObject();
             o.add("modules", arr);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, o.toString());
+            AtomicFiles.writeString(file, o.toString());
         } catch (Exception e) {
             log.info(TAG + "could not save {}: {}", file.getFileName(), e.toString());
         }

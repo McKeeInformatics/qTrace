@@ -1,3 +1,135 @@
+## What's new in v1.2.25
+
+### New - qTrace reads certificates 1.2
+The next version of qTrace Compliance will write certificates in format 1.2: a public proof that says nothing of the case, and beside it a sealed session holding the content.
+This version of qTrace already reads and checks them, so that a colleague's new stamps show as valid on your workstation.
+Certificates 1.0 and 1.1 are still checked as before, and stamps do not change with this version.
+
+### Upload 0.2.4 - The sealed session travels with its certificate
+**Upload** sends the sealed session of a certificate 1.2 with the record.
+If a file the certificate signs has changed since the stamp, nothing is sent and the activity log names the file.
+
+
+## What's new in v1.2.24
+
+### Fixed - A record cut short is never written over
+If QuPath stopped while a `.qtrace` was being written (forced quit, full disk, lost network share), the next save replaced the damaged file with a fresh record, and every earlier session was lost.
+qTrace now writes its records and its own files in one step, so a save is either complete or not made, and a record it cannot read is set aside beside the image (`.unreadable-<date>`) instead of being replaced.
+
+### Fixed - Opening an image is not work
+The **Set image type** step that QuPath adds by itself when an image opens no longer makes qTrace ask whether to stamp the session.
+The reminder, when it does show, now follows qTrace's language.
+
+### New - Start paused if you prefer
+**Settings › Autosave › Start recording automatically when QuPath opens** is on by default; turn it off and qTrace opens paused until you resume it.
+In the full panel, the **Recording** / **Paused** badge now pauses and resumes with a click, and **Reset all to default** resets every setting.
+
+### Player 0.1.11 - The command-line replay runs again
+`java -jar qtrace-replay-cli-<version>.jar` works again outside QuPath: it downloads a record from a share link and builds its replay script.
+
+
+## What's new in v1.2.23
+
+### New - Every stamp keeps its own image
+A stamp saves the image as the viewer showed it, annotations included.
+Until now the next stamp of the same image replaced it; each stamp now keeps its own, beside the record, so the annotations can be compared from one version to the next.
+Images already replaced by an earlier version of qTrace cannot be shown: the stamp then says that no image was kept.
+
+### Version Graph 0.1.4 - The graph shows the images
+In the **Version(s)** window each stamp is a frame holding its image, with its number beside the initials.
+Click a stamp to see its image in the panel on the right, then click the image to enlarge it and go from one stamp to the next with the buttons or the arrow keys.
+
+
+## What's new in v1.2.22
+
+### New - Modules can add their page to Settings
+A module can bring its own page to qTrace's **Settings**, between Appearance and About.
+The first one is **Export zip** (for the organizations that receive it): default folder, compression, and password encryption for certified users.
+
+### Player 0.1.10 - A trace received with its classifiers replays with them
+When a `.qtrace` file comes with its `.qtrace.files/classifiers/` folder, as in a zip from **Export zip**, the Player takes the pixel and object classifiers from that folder.
+
+
+## What's new in v1.2.21
+
+### Improved - Every display change is recorded, whatever made it
+Until now only closing **Brightness & contrast** recorded the display.
+The **1** to **9** keys (show or hide a channel), a script, a QuPath saved setting, and changes made while keeping the window open from one image to the next are now recorded in the image where they were made, each as a view with its own ID.
+A display applied when an image opens is not recorded as the viewer's own work.
+
+### New - The stamp keeps the view on screen
+When you stamp an image, the display on screen (channels, min and max, colours, gamma) is written into the record with the stamp, so anyone can find it again, and the record's page on qtrace.ca shows it.
+The **Views** module (an eye in the panel, for the organizations that receive it) lists each annotator's stamped views of the image, puts one back in one click, and compares two channel by channel.
+
+### Player 0.1.9 - The gamma is replayed
+A display step of a replay now also sets QuPath's viewer gamma, as it was recorded.
+
+
+### Fixed - Closing qTrace's panel no longer closes the other extensions' panels over the image
+qPlume and PathCore lay their bars and panels over the viewer the way qTrace does.
+Closing qTrace's mini-panel or its replay mini-player put the viewer back where it was when that panel opened, which took it out from under the other extensions' panels and closed them too.
+Each panel now closes alone: the others, and the viewer, stay where they are.
+
+## What's new in v1.2.19
+
+### New - "Run for project" is recorded in every image it runs on
+In the Script Editor, **Run › Run for project** now writes into each processed image's record what a simple **Run** writes: a **Script: <name>** step with the whole script, followed by what the script did, plus where it came from (the project, the run, the image's place in it, start time, duration).
+Open the image afterwards and that work is there to check and stamp; a replay plays it again.
+An image the script failed on shows the failure and its message, never a success, and its replay fails at the same step.
+Images left out of the run get nothing, and the image open during the run is never recorded twice.
+
+### New - "Stamp each image" after a Run for project
+With two images or more, one window asks once, before the first image, for the validator, scope, confidence and notes.
+At the end, each image the script ran on without error is opened and stamped; an image where it failed keeps its work unstamped, and a summary says which.
+If the image open in QuPath has unsaved changes, the window says so before the batch: tick **Save its changes automatically** and QuPath no longer stops the batch to ask "Save changes?".
+If that image was part of the run, its old copy is dropped instead, so it never overwrites the script's result.
+
+### Fixed - Classifiers named with single quotes in a script are listed as dependencies
+`'name'` is read like `"name"`, after a simple Run as after a Run for project.
+
+## What's new in v1.2.18
+
+### New - A replay on several images stamps each one, as Import does
+In the Player, check two or more images under **Target image(s)** and the new **Stamp each image (2 or more Targets)** box.
+At ▶, one window asks for the validator (your certified identity if you have one), scope, confidence and notes, once for the whole batch; each image then gets a stamped .qtrace as soon as its instructions have run.
+An image where a step failed, or where nothing was recorded, keeps an unstamped .qtrace, and the console says why.
+The box is off by default, and a single image is never stamped automatically.
+
+### New - A replay on several images saves each image before moving to the next
+**Save each image before moving to the next**, checked by default: the work on the image the batch leaves is saved into the project, so QuPath no longer asks to save at every image.
+
+### Fixed - A batch no longer stops at every image to ask "wasn't stamped"
+A Player batch of two or more images no longer waits on qTrace's "Unstamped image" question at each image change, and an image just stamped by a batch (Player or Import) is no longer asked about when you leave it.
+
+### Fixed - ▶ replays a finished replay
+Once a replay had reached its end, ▶ did nothing, in the Player window as in the mini-player.
+It now plays the open record or workflow again from its first instruction, as a new run with its own log and a new .qtrace on each image, keeping the instructions you checked.
+
+## What's new in v1.2.17
+
+### Fixed - The replay creates an annotation before the command that uses it
+Draw an ellipse, run a cell detection on it, then move the ellipse: the record used to list the ellipse after the detection, so a replay ran the detection with nothing to select. The record now keeps the ellipse where you drew it, and the move replaces it by its ID, so the replay has the object when the detection runs.
+
+### Fixed - Stamp no longer cancels itself after a cell detection
+QuPath locks an annotation once a plugin ran on it. qTrace took that lock for an edit and added a step while the Stamp window opened, so the stamp was refused with "The work on this image changed". The lock alone is no longer a change.
+
+### Fixed - Version(s) shows an object classifier save at its time, while the session is live
+"Save object classifier" appears in the running session without an export first, and a classifier saved then applied (Save, then Apply) keeps the time of its save, before the step that ran it.
+
+### Fixed - A pixel classifier only loaded from the image history is a load
+A classifier QuPath reloaded from the image's history, that you never trained or saved, is recorded as loaded (`loaded: true`) and shown as "Load pixel classifier". The Player's pre-check asks for its file only when a replayed instruction uses it: green if your project already has the same file, red if not.
+
+### Fixed - Small things in the Player and Version(s)
+The current step's row is aligned with the other rows in the Player's list, and the Version(s) footer says "1 step · 1 session".
+
+## What's new in v1.2.16
+
+### New - An object classifier travels with its record
+Upload now sends the object classifier files (thresholds, composite and trained classifiers) next to the .qtrace, and the Player downloads them when it opens a qtc_ record, checking each one against its recorded fingerprint (sha256) before the replay. A record opened from qtrace.ca replays with exactly the classifier it was made with. A free account that goes over its storage is told to upgrade to a paid account.
+
+### Fixed - A replayed cell detection creates its cells
+The Player no longer rewrites a plugin's full class name inside quotes, so a recorded cell detection runs again instead of failing silently with 0 cells. A step for which QuPath logged an error is now shown as failed, with QuPath's message.
+
 ## What's new in v1.2.15
 
 ### Fixed - A command run on your selection replays on the same objects
@@ -242,7 +374,7 @@ What used to be called your "license" is your **identity certificate** (Settings
 qTrace now writes your capture to a local draft a few seconds after every change; the panel header shows **Saved · …**, **Saving…** or **⚠ Not saved**. If QuPath crashes, reopening the image offers **Recover unsaved work**: **Restore** brings the image and the capture back exactly as they were just before the crash (a few seconds lost at most), or **Keep as unstamped session, start from the saved image** keeps what was recovered as an unstamped session. A new **Settings › Autosave** section turns this on or off and sets how often the image's work is copied for recovery — **Auto** (small images at every change; large ones after each key step, and at most every 60 s otherwise) or **Custom** — with a live **What this means for you** box saying what a crash could cost and how much disk it takes. The copy is dropped as soon as you save your work in QuPath.
 
 ### Added — Unstamped sessions are kept and shown
-Switching images, closing one or quitting QuPath without stamping no longer loses the work in between: it's written to the `.qtrace` as an **unstamped session**. The version graph draws it as a dashed hollow circle marked **Unstamped**; in the Dashboard, ✓ Validated and 🛡 refer to the last stamp, with **(+N unstamped)** when later work wasn't stamped, and the Image & Validation card and Session timeline point them out. The "Unstamped image" reminder now says **Continue — keep it as an unstamped session**.
+Switching images, closing one or quitting QuPath without stamping no longer loses the work in between: it's written to the `.qtrace` as an **unstamped session**. The version graph draws it as a dashed hollow circle marked **Unstamped**; in the Dashboard, ✓ Validated and 🛡 refer to the last stamp, with **(+N unstamped)** when later work wasn't stamped, and the Image & Validation card and Session timeline point them out. The "Unstamped image" reminder now says **Continue: keep it as an unstamped session**.
 
 ### Added — A minimal replay player, floating over the image
 **↻ Replay** now opens a compact player right over the image instead of a separate window: open a replay (a local `.qtrace` file, or a qtrace.ca ID or share link), play and pause, run one instruction at a time, see the replay's compatibility at a glance, and replay it on the open image or on every image of the project. A line under the buttons shows a spinner while the replay loads, "Ready to play" once it's loaded, the instruction running, and a closing summary: instructions applied, failures, `.qtrace` written. Drag the player anywhere over the image by its ⠿ handle and widen it by its borders; its position and width are remembered. **⤢** opens the full Player on the same replay and **⤡** comes back to the compact one — only one player is ever open.

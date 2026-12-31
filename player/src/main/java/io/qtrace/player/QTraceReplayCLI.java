@@ -22,6 +22,7 @@ package io.qtrace.player;
 import io.qtrace.player.ext.ExtensionHandlerRegistry;
 import io.qtrace.player.ext.HandlerRegistrar;
 
+import java.util.List;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,7 +92,12 @@ public class QTraceReplayCLI {
             if (QTraceReplayEngine.isCertificateSource(source)) {
                 certId = QTraceReplayEngine.extractCertId(source);
             }
-            if (certId != null) {
+            List<String> classifierNames = QTraceReplayEngine.extractClassifierNames(qtraceJson);
+            if (!classifierNames.isEmpty() && WorkflowSource.keepsClassifiersBeside(source, qtraceJson)) {
+                classifierDir = Files.createTempDirectory("qtrace_classifiers_");
+                WorkflowSource.copyClassifiers(source, classifierNames, classifierDir).failed()
+                    .forEach((name, why) -> System.err.println("[qtrace-replay] Warning: classifier " + name + ": " + why));
+            } else if (certId != null) {
                 System.err.println("[qtrace-replay] Downloading classifiers for " + certId + "...");
                 classifierDir = Files.createTempDirectory("qtrace_classifiers_");
                 try {
@@ -100,6 +106,14 @@ public class QTraceReplayCLI {
                     System.err.println("[qtrace-replay] Warning: could not download classifiers: " + e.getMessage());
                     classifierDir = null;
                 }
+            }
+
+            // Object classifiers: the copy beside the .qtrace, checked against its recorded sha256
+            if (!ObjectClassifierReplay.versions(qtraceJson).isEmpty()) {
+                if (classifierDir == null) classifierDir = Files.createTempDirectory("qtrace_classifiers_");
+                ObjectClassifierReplay.Result oc = ObjectClassifierReplay.resolve(source, qtraceJson, classifierDir,
+                    certId, QTraceReplayEngine::downloadObjectClassifiers);
+                System.err.println("[qtrace-replay] Object classifiers: " + oc.summary());
             }
 
             System.err.println("[qtrace-replay] Generating Groovy script...");

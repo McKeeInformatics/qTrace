@@ -92,8 +92,7 @@ public final class ToolWelcomes {
             new TreeMap<>(read).forEach(revisions::addProperty);
             JsonObject o = new JsonObject();
             o.add("read", revisions);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, o.toString());
+            AtomicFiles.writeString(file, o.toString());
         } catch (Exception ignored) {}
     }
 

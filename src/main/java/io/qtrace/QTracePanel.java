@@ -88,6 +88,8 @@ public class QTracePanel {
     // Capture status — top-right, on the title's line (passive, non-clickable)
     private Circle   captureDot;
     private Label    captureLabel;
+    private HBox     captureBadge;
+    private final Tooltip captureTip = new Tooltip();
     private Label    autosaveLabel;
     private Timeline autosaveTicker;
     private io.qtrace.draft.AutosaveScheduler.Event autosaveEvent;
@@ -258,7 +260,15 @@ public class QTracePanel {
         captureLabel = styledLabel("Paused", TEXT_MUTED, FontWeight.BOLD, 10);
         // Live autosave status — "Saved · 3 s ago", like a document editor.
         autosaveLabel = styledLabel("", TEXT_MUTED, FontWeight.NORMAL, 10);
-        HBox box = new HBox(5, autosaveLabel, captureDot, captureLabel);
+        // Recording / Paused: one click pauses or resumes the capture, as the mini-panel's dot.
+        captureBadge = new HBox(5, captureDot, captureLabel);
+        captureBadge.setAlignment(Pos.CENTER_RIGHT);
+        captureBadge.setPickOnBounds(true);
+        Tooltip.install(captureBadge, captureTip);
+        captureBadge.setOnMouseClicked(e -> {
+            if (controller.hasActiveImage()) controller.setCapturePaused(!controller.isCapturePaused());
+        });
+        HBox box = new HBox(5, autosaveLabel, captureBadge);
         box.setAlignment(Pos.CENTER_RIGHT);
         autosaveTicker = new Timeline(new KeyFrame(Duration.seconds(5), e -> renderAutosave()));
         autosaveTicker.setCycleCount(Timeline.INDEFINITE);
@@ -528,7 +538,7 @@ public class QTracePanel {
             TourHighlight.tag(importBtn, "import");
         }
         resetBtn.setId("reset-button");
-        resetBtn.setOnAction(e -> confirmReset());
+        resetBtn.setOnAction(e -> controller.askAndReset());
         tool(resetBtn, PanelProfile.RESET);
         resetBtn.setDisable(!controller.hasActiveImage());
         resetBtn.setOpacity(controller.hasActiveImage() ? 1.0 : 0.45);
@@ -690,29 +700,8 @@ public class QTracePanel {
         }
     }
 
-    /**
-     * Reset is destructive (clears the whole capture, see ActionLogger#resetCapture) — always
-     * confirm before calling it, same as the "Unstamped image" guard elsewhere in this app.
-     */
-    void confirmReset() {
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
-        alert.initOwner(controller.getQuPath().getStage());
-        alert.setTitle("qTrace — Reset");
-        ButtonType btnReset  = new ButtonType("Reset", ButtonBar.ButtonData.OK_DONE);
-        ButtonType btnCancel = new ButtonType("Cancel", ButtonBar.ButtonData.CANCEL_CLOSE); // Esc
-        alert.getButtonTypes().setAll(btnCancel, btnReset);
-        // Destructive: the action button is red, and Cancel is the default (Enter doesn't erase).
-        DialogLook.apply(alert, "Reset the capture",
-            "Everything captured on this image so far is erased.",
-            DialogLook.text("Reset will erase all of your traces. Are you sure you want to continue?"),
-            btnReset, DialogLook.RED, btnCancel);
-        if (alert.getDialogPane().lookupButton(btnReset) instanceof Button b) b.setDefaultButton(false);
-        if (alert.getDialogPane().lookupButton(btnCancel) instanceof Button c) c.setDefaultButton(true);
-
-        alert.showAndWait().ifPresent(bt -> {
-            if (bt == btnReset) controller.resetCapture();
-        });
-    }
+    /** Reset: opens the question of how far to go (the mini-panel's button too). */
+    void askAndReset() { controller.askAndReset(); }
 
     // ── Status section ───────────────────────────────────────────────────────
 
@@ -1515,13 +1504,18 @@ public class QTracePanel {
                 startCaptureBlink();
             } else {
                 Theme.fill(statusDot, TEXT_MUTED);
-                statusLabel.setText("Idle — awaiting recording");
+                // Paused (by hand, or opened paused - Settings › Autosave) is not idle: say how to resume.
+                statusLabel.setText(controller.isCapturePaused() ? QTraceI18n.t("capture.status.paused") : "Idle — awaiting recording");
                 Theme.text(statusLabel, TEXT_SUB);
                 Theme.fill(captureDot, TEXT_MUTED);
                 captureLabel.setText("Paused");
                 Theme.text(captureLabel, TEXT_MUTED);
                 stopCaptureBlink();
             }
+            boolean clickable = controller.hasActiveImage();
+            captureBadge.setCursor(clickable ? Cursor.HAND : null);
+            captureTip.setText(QTraceI18n.t(active ? "capture.badge.recording"
+                : !controller.isCapturePaused() ? "capture.badge.idle" : clickable ? "capture.badge.paused" : "capture.paused.noimage"));
             fireState();
         });
     }

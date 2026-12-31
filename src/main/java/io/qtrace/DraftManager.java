@@ -149,7 +149,7 @@ final class DraftManager {
         header    = recoveredHeader != null ? recoveredHeader.deepCopy() : newHeader(data);
         JsonObject state = CaptureStateCodec.toJson(logger.snapshotState());
         String fp = fingerprint(state);
-        baselineFingerprint    = uncommitted ? "" : workFingerprint(state);
+        baselineFingerprint    = opensWithWork(uncommitted, logger.hasNewSteps()) ? "" : workFingerprint(state);
         lastWrittenFingerprint = recoveredHeader != null ? null : fp;
         draftOnDisk            = recoveredHeader != null;
         keyPending.set(false);
@@ -432,12 +432,28 @@ final class DraftManager {
         "annotationStepIndex", "manualAnnotationLatestIndex", "lastKnownStepCount", "preExistingStepCount");
 
     /**
+     * Whether the image comes with work no session records yet: a recovered draft, or the steps a "Run for
+     * project" left in its history ({@link ProjectRun}) - leaving it then writes them as an unstamped session.
+     */
+    static boolean opensWithWork(boolean recoveredDraft, boolean newSteps) {
+        return recoveredDraft || newSteps;
+    }
+
+    /**
      * The captured work alone — what decides whether there is something to commit as a session.
      * The crash-recovery draft keeps the full {@link #fingerprint}.
      */
     static String workFingerprint(JsonObject stateJson) {
         JsonObject copy = stateJson.deepCopy();
         BOOKKEEPING.forEach(copy::remove);
+        // QuPath's own step as the image opens (FirstOpenStep) is in the capture, not the work.
+        if (copy.has("capturedSteps") && copy.get("capturedSteps").isJsonArray()) {
+            com.google.gson.JsonArray work = new com.google.gson.JsonArray();
+            for (var step : copy.getAsJsonArray("capturedSteps"))
+                if (!(step.isJsonObject() && step.getAsJsonObject().has("first_open")
+                      && step.getAsJsonObject().get("first_open").getAsBoolean())) work.add(step);
+            copy.add("capturedSteps", work);
+        }
         return Hashing.sha256Hex(copy.toString().getBytes(StandardCharsets.UTF_8));
     }
 

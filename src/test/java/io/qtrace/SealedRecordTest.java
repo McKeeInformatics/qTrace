@@ -37,6 +37,7 @@ class SealedRecordTest {
         assertEquals("thumbnail.age", SealedRecord.storedName("thumbnail", 1));
         assertEquals("annotations.age", SealedRecord.storedName("geojson", 1));
         assertEquals("classifier-2.age", SealedRecord.storedName("classifier", 2));
+        assertEquals("object-classifier-1.age", SealedRecord.storedName("object-classifier", 1));
         assertEquals("import-1.age", SealedRecord.storedName("import", 1));
         assertThrows(IllegalArgumentException.class, () -> SealedRecord.storedName("classifier", 0));
         assertThrows(IllegalArgumentException.class, () -> SealedRecord.storedName("session", 1));

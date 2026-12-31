@@ -50,7 +50,7 @@ public record RecordFile(String role, String name, String contentType, String en
     public static final String AGE_V1 = "age-v1";
 
     /** The roles a certificate's manifest gives the files of a record, in the order it lists them. */
-    public static final List<String> ROLES = List.of("thumbnail", "geojson", "classifier", "import");
+    public static final List<String> ROLES = List.of("thumbnail", "geojson", "classifier", "object-classifier", "import");
 
     public RecordFile {
         if (!ROLES.contains(role)) throw new IllegalArgumentException("not a role of a record's file: " + role);
@@ -75,11 +75,12 @@ public record RecordFile(String role, String name, String contentType, String en
 
     /**
      * The files of a record, in the order and under the names the Upload module sends them
-     * (qtrace-upload {@code UploadManifest}): thumbnail, annotations, classifiers, imported files
-     * with their attachments. Two classifiers (or imported files) of one name are one file in the
+     * (qtrace-upload {@code UploadManifest}): thumbnail, annotations, classifiers, object classifier
+     * files ({@link ObjectClassifierFiles#forPush}), imported files with their attachments. Two classifiers (or imported files) of one name are one file in the
      * workspace: the last one is kept, so it is the one listed.
      */
     public static List<RecordFile> of(Path thumbnail, Path geojson, Collection<ClassifierRecord> classifiers,
+                                      Collection<ObjectClassifierFiles.PushFile> objectClassifiers,
                                       Collection<ImportedObjectFileRecord> importedFiles) {
         List<RecordFile> out = new ArrayList<>();
         if (thumbnail != null) out.add(file("thumbnail", "thumbnail.jpg", "image/jpeg", thumbnail));
@@ -90,6 +91,8 @@ public record RecordFile(String role, String name, String contentType, String en
             clf.put(c.name + ".json", c.jsonContent.getBytes(StandardCharsets.UTF_8));
         }
         clf.forEach((name, b) -> out.add(bytes("classifier", name, "application/json", b)));
+        for (ObjectClassifierFiles.PushFile o : objectClassifiers)
+            out.add(file("object-classifier", o.fileName(), "application/json", o.file()));
         Map<String, byte[]> imp = new LinkedHashMap<>();
         for (ImportedObjectFileRecord r : importedFiles)
             for (ImportedObjectFileRecord.Companion c : r.companions()) {

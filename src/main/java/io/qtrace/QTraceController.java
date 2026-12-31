@@ -178,6 +178,8 @@ public class QTraceController {
     // The running controller — lets static entry points (Compliance Player) reach its draft.
     private static volatile QTraceController active;
     private boolean         scriptHookInstalled = false;
+    private ProjectRunHook  projectRunHook;          // the Script Editor's "Run for project", recorded in each image
+    private boolean         scriptRunIsProjectRun;   // the editor's running script is a "Run for project"
 
     // Script output capture — written from Logback thread, read from FX thread
     private volatile boolean          capturingOutput = false;
@@ -204,6 +206,7 @@ public class QTraceController {
     // "Don't ask again this session" for the forgotten-stamp reminder — in-memory only,
     // resets on QuPath restart by design.
     private boolean skipStampReminder = false;
+    private volatile boolean stampReminderHeld = false; // a Player batch is opening the images itself
 
     // Recording state listeners (toolbar icon, etc.)
     private final List<Consumer<Boolean>> recordingListeners = new CopyOnWriteArrayList<>();
@@ -236,6 +239,8 @@ public class QTraceController {
         ActivityLog.add("[QTrace " + VERSION + "] Initialized.");
         // Logger starts immediately — panel-less; its lines are kept by ActivityLog until the panel opens
         this.logger = new ActionLogger(qupath, null);
+        // Settings › Autosave: recording from the start (default), or opened paused until the record button.
+        logger.applyStartupSetting(QTraceConfig.get().isRecordAtStartup());
         // Upload availability depends on the image SHA-256, computed asynchronously;
         // re-check once it's ready instead of leaving the button stuck disabled.
         logger.setOnHashReady(this::refreshPushAvailability);
@@ -249,6 +254,7 @@ public class QTraceController {
         if (current != null) attachImage(current);
         attachViewerListener();
         installExitHooks();
+        ObjectClassifierTraining.install();   // the object classifier dialog's training count, from its log
     }
 
     // ── Live draft: autosave, unstamped sessions, crash recovery ────────────
@@ -279,7 +285,9 @@ public class QTraceController {
         File qtrace = data != null ? currentQtraceFile() : null;
         if (qtrace == null) return;
         try {
-            logger.inheritReplaySkip(JsonParser.parseString(Files.readString(qtrace.toPath())).getAsJsonObject());
+            JsonObject root = JsonParser.parseString(Files.readString(qtrace.toPath())).getAsJsonObject();
+            logger.inheritReplaySkip(root);
+            logger.inheritRecordedRuns(root);   // a "Run for project" an earlier session lists is not this one's
         } catch (Exception e) {
             System.err.println("[qTrace] replay choices not carried over: " + e.getMessage());
         }
@@ -908,6 +916,15 @@ public class QTraceController {
             for (JsonObject st : QTraceExporter.selectSessionSteps(logger.getCapturedSteps())) steps.add(st.deepCopy());
             s.addProperty("steps_captured", steps.size());
             s.add("steps", steps);
+            // The object classifiers saved so far, as the export will record them, so the Version window shows a save
+            // while the session is live and not only once it has been exported.
+            JsonArray classifiers = new JsonArray();
+            for (JsonObject oc : logger.getKnownObjectClassifiers()) classifiers.add(oc.deepCopy());
+            if (classifiers.size() > 0) s.add("object_classifiers", classifiers);
+            // The pixel classifiers too (trained here, or loaded from the image's history), as the export records them.
+            JsonArray pixel = new JsonArray();
+            for (ClassifierRecord c : logger.getKnownClassifiers().values()) pixel.add(QTraceExporter.classifierJson(c));
+            if (pixel.size() > 0) s.add("pixel_classifiers", pixel);
             return s;
         }
 
@@ -1121,13 +1138,21 @@ public class QTraceController {
 
                 Object rawScriptText = findField(se, "scriptText", Object.class);
                 installLogbackAppender();
+                projectRunHook = ProjectRunHook.install(qupath, this, se);
 
                 runningTask.addListener((obs, oldVal, newVal) -> {
 
                     if (newVal != null && oldVal == null) {
+                        // A "Run for project" runs on images away from the viewer: ProjectRunHook records it in
+                        // each of them, nothing goes to the open image.
+                        scriptRunIsProjectRun = projectRunHook != null && projectRunHook.running();
                         // Script just started — begin capturing log output
                         capturedOutput.clear();
                         capturingOutput = true;
+                        if (scriptRunIsProjectRun) {
+                            CaptureEvents.started(CaptureEvents.SCRIPT, "Run for project");
+                            return;
+                        }
                         if (logger != null) logger.setScriptRunning(true);
                         CaptureEvents.started(CaptureEvents.SCRIPT, "Script running");
 
@@ -1142,12 +1167,15 @@ public class QTraceController {
                         // Script just finished — wait 150 ms for trailing log messages to flush
                         javafx.animation.PauseTransition pause =
                             new javafx.animation.PauseTransition(javafx.util.Duration.millis(150));
+                        boolean projectRun = scriptRunIsProjectRun;
                         pause.setOnFinished(e -> {
                             capturingOutput = false;
-                            if (logger != null) logger.setScriptRunning(false);
                             java.time.Instant since = CaptureEvents.runningSince(CaptureEvents.SCRIPT);
                             CaptureEvents.finished(CaptureEvents.SCRIPT);
-                            if (logger != null) logger.scriptEnded(since);
+                            if (!projectRun && logger != null) {
+                                logger.setScriptRunning(false);
+                                logger.scriptEnded(since);
+                            }
                             if (!capturedOutput.isEmpty() && panel != null) {
                                 capturedOutput.forEach(line -> ActivityLog.add("  out> " + line));
                             }
@@ -1359,30 +1387,22 @@ public class QTraceController {
      * {@code proceed} immediately.
      */
     private boolean maybePromptForgottenStamp(ImageData<BufferedImage> oldData, Runnable proceed) {
-        boolean hasSteps = logger != null && logger.hasNewSteps();
-        String  imageHash = logger != null ? logger.getImageHash() : null;
-        boolean alreadyStamped = imageHash != null && lastStamp != null
-            && imageHash.equals(lastStamp.imageHash())
-            && lastStampChanges >= 0 && logger.getChangeCount() == lastStampChanges;
-
-        if (skipStampReminder || !QTraceConfig.get().isPromptUnstampedReminder()
-            || oldData == null || logger == null || !hasSteps) return false;
-        if (alreadyStamped) return false;
+        boolean stamped = logger != null && StampReminder.stampedAsItIs(logger.getImageHash(),
+            lastStamp != null ? lastStamp.imageHash() : null, lastStampChanges, logger.getChangeCount());
+        if (!StampReminder.needed(stampReminderHeld, skipStampReminder, QTraceConfig.get().isPromptUnstampedReminder(),
+                oldData != null, logger != null && logger.hasNewSteps(), stamped)) return false;
 
         String imageName = oldData.getServer().getMetadata().getName();
         Platform.runLater(() -> {
             Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
             alert.initOwner(qupath.getStage());
-            alert.setTitle("qTrace — Unstamped image");
-            alert.setHeaderText("\"" + imageName + "\" wasn't stamped");
-            alert.setContentText(
-                "You captured actions on this image but never validated & stamped it. "
-              + "Stamp it now before continuing?");
-            ButtonType btnStamp   = new ButtonType("Stamp now", ButtonBar.ButtonData.OK_DONE);
-            ButtonType btnSkip    = new ButtonType(QTraceConfig.get().isAutosaveEnabled()
-                ? "Continue — keep it as an unstamped session" : "Continue without stamping",
-                ButtonBar.ButtonData.CANCEL_CLOSE);
-            ButtonType btnDontAsk = new ButtonType("Don't ask again this session", ButtonBar.ButtonData.OTHER);
+            alert.setTitle(QTraceI18n.t("stampReminder.title"));
+            alert.setHeaderText(QTraceI18n.f("stampReminder.header", imageName));
+            alert.setContentText(QTraceI18n.t("stampReminder.content"));
+            ButtonType btnStamp   = new ButtonType(QTraceI18n.t("stampReminder.stamp"), ButtonBar.ButtonData.OK_DONE);
+            ButtonType btnSkip    = new ButtonType(QTraceI18n.t(QTraceConfig.get().isAutosaveEnabled()
+                ? "stampReminder.keepUnstamped" : "stampReminder.continue"), ButtonBar.ButtonData.CANCEL_CLOSE);
+            ButtonType btnDontAsk = new ButtonType(QTraceI18n.t("stampReminder.dontAsk"), ButtonBar.ButtonData.OTHER);
             alert.getButtonTypes().setAll(btnStamp, btnSkip, btnDontAsk);
 
             Optional<ButtonType> result = alert.showAndWait();
@@ -1395,6 +1415,13 @@ public class QTraceController {
         });
         return true;
     }
+
+    /**
+     * Holds the "wasn't stamped" reminder while a Player batch of two or more Targets opens the
+     * images itself: a question would stop the batch until someone answers it. The batch says,
+     * image by image, what it stamped and what it did not. Released when the batch ends or pauses.
+     */
+    public void holdStampReminder(boolean held) { stampReminderHeld = held; }
 
     // ── Image helpers ────────────────────────────────────────────────────────
 
@@ -1667,8 +1694,7 @@ public class QTraceController {
                 var viewer = qupath.getViewer();
                 if (viewer != null && viewer.getImageData() != null) {
                     var snapshot = GuiTools.makeViewerSnapshot(viewer);
-                    String base = outFile.getFileName().toString().replaceAll("\\.qtrace$", "");
-                    lastThumbnailPath = ThumbnailGenerator.generate(snapshot, outDir, base);
+                    lastThumbnailPath = ThumbnailGenerator.forLastSession(snapshot, outFile);
                     QTraceExporter.appendExternalFile(outFile, "thumbnail", lastThumbnailPath);
                     ActivityLog.add("  thumbnail: " + lastThumbnailPath.getFileName());
                 }
@@ -1719,7 +1745,9 @@ public class QTraceController {
                     // The record's files the certificate signs (1.2 manifest): the ones Upload sends,
                     // and the proofs the dialog's blocks joined to this stamp (second factor, D7).
                     List<RecordFile> recordFiles = RecordFile.of(lastThumbnailPath, lastGeojsonPath,
-                        logger.getKnownClassifiers().values(), logger.getImportedFiles().values());
+                        logger.getKnownClassifiers().values(),
+                        ObjectClassifierFiles.forPush(outFile, ObjectClassifierFiles.copiesDir()),
+                        logger.getImportedFiles().values());
                     java.util.List<StampEvidence> evidence = lastStamp == evidencedStamp ? stampEvidence : java.util.List.of();
                     // Encrypt checked: every file sealed here first, so the certificate signs the ciphertext.
                     RecordSealing sealing = lastStamp == evidencedStamp ? stampSealing : null;
@@ -1863,6 +1891,9 @@ public class QTraceController {
         }
         java.util.Collection<ClassifierRecord> classifiers = logger.getKnownClassifiers().values();
         java.util.Collection<ImportedObjectFileRecord> importedFiles = logger.getImportedFiles().values();
+        // The object classifiers' files the record references, each checked against its recorded sha256
+        java.util.List<ObjectClassifierFiles.PushFile> objectClassifierFiles =
+            ObjectClassifierFiles.forPush(lastQtracePath, ObjectClassifierFiles.copiesDir());
         if (panel != null) {
             ActivityLog.add("☁ Pushing to workspace…");
             ActivityLog.add("  · " + lastQtracePath.getFileName());
@@ -1875,6 +1906,8 @@ public class QTraceController {
             if (encrypted) ActivityLog.add("  · " + QTraceI18n.t("send.state.encrypted") + " (age v1): ciphertext only");
             for (ClassifierRecord clf : classifiers)
                 ActivityLog.add("  · classifiers/" + clf.name + ".json");
+            for (ObjectClassifierFiles.PushFile f : objectClassifierFiles)
+                ActivityLog.add("  · object_classifiers/" + f.fileName());
             for (ImportedObjectFileRecord imp : importedFiles)
                 for (ImportedObjectFileRecord.Companion c : imp.companions())
                     ActivityLog.add("  · imports/" + c.filename());
@@ -1884,7 +1917,7 @@ public class QTraceController {
             panel.startPushProgress();
         }
         ep.push(new WorkspacePush.Request(lastStamp, sel.certPath(), chainLog, lastQtracePath, classifiers,
-              lastThumbnailPath, importedFiles, lastGeojsonPath, sel.recordId(), restampedFrom))
+              lastThumbnailPath, importedFiles, lastGeojsonPath, sel.recordId(), restampedFrom, objectClassifierFiles))
           .thenAccept(url -> {
               if (panel != null) panel.stopPushProgress();
               if (url != null && !url.startsWith("ERROR:")) {
@@ -2088,6 +2121,8 @@ public class QTraceController {
             resolveDefaultCaseId(),
             logger.computeClassifierFidelity().name(), 1, "1-In Progress",
             null, null);  // signature + validatorKeyPub: unsigned (batch path, no dialog)
+        // As the Stamp button does: leaving the image just stamped no longer asks to stamp it
+        lastStampChanges = logger.getChangeCount();
 
         Path exportDir = QTraceConfig.get().outputExportDir();
         var  exporter  = new QTraceExporter(logger, lastStamp);
@@ -2149,9 +2184,50 @@ public class QTraceController {
 
     // ── Reset ────────────────────────────────────────────────────────────────
 
-    public void resetCapture() {
+    /**
+     * Reset: asks how far to go (capture only / plus the image's history / everything), then does
+     * it. An image with stamped sessions asks for an acknowledgement before its record is set aside.
+     * FX thread.
+     */
+    public void askAndReset() {
         if (logger == null) return;
-        logger.resetCapture();
+        var imageData = logger.getCurrentImageData();
+        Path record = imageData == null ? null : QTraceExporter.fileFor(QTraceConfig.get().outputExportDir(),
+            imageData.getServer().getMetadata().getName());
+        int sessions = 0, stamped = 0;
+        if (record != null && Files.exists(record)) {
+            try {
+                JsonObject root = JsonParser.parseString(Files.readString(record)).getAsJsonObject();
+                if (root.has("sessions") && root.get("sessions").isJsonArray())
+                    for (var el : root.getAsJsonArray("sessions")) {
+                        sessions++;
+                        if (el.isJsonObject() && StampIntegrity.isStamped(el.getAsJsonObject())) stamped++;
+                    }
+            } catch (Exception ignored) { sessions = Math.max(sessions, 1); } // unreadable: it goes aside all the same
+        }
+        ResetDialog.ask(qupath.getStage(), sessions, stamped).ifPresent(this::reset);
+    }
+
+    /** Resets to {@code level}. The record goes aside first: the reset's event makes the Logbook read the image's sessions again. */
+    void reset(ResetLevel level) {
+        if (logger == null) return;
+        if (level.setsRecordAside()) {
+            var imageData = logger.getCurrentImageData();
+            Path record = imageData == null ? null : QTraceExporter.fileFor(QTraceConfig.get().outputExportDir(),
+                imageData.getServer().getMetadata().getName());
+            try {
+                QTraceArchive.archive(record).ifPresent(a ->
+                    ActivityLog.add("— Reset — previous record set aside: " + a.getFileName()));
+            } catch (IOException e) {
+                ActivityLog.add("WARNING: could not set the previous record aside: " + e.getMessage());
+                return; // keep the capture: a half reset would leave a record the next stamp extends
+            }
+        }
+        if (level.emptiesImageHistory()) logger.fullReset(); else logger.resetCapture();
+        afterReset();
+    }
+
+    private void afterReset() {
         drafts.discard();
         lastStamp = null;
         lastStampChanges = -1;

@@ -283,7 +283,7 @@ public final class QTraceMiniPanel {
         if (importBtn != null) TourHighlight.tag(importBtn, "import");
         resetBtn = button(icon(panel::iconReset), "btn.reset.caption", Theme.web(QTracePanel.RED));
         TourHighlight.tag(resetBtn, "reset");
-        resetBtn.setOnAction(e -> panel.confirmReset());
+        resetBtn.setOnAction(e -> panel.askAndReset());
 
         // The tools the user chose (MiniPanelChoice); without a choice, qTrace's own mini-panel
         // or the one the organization chose (PanelProfile).
@@ -404,8 +404,9 @@ public final class QTraceMiniPanel {
         pauseIcon.setVisible(!recording && !start && !resuming);
         statusBox.setCursor(start && !resuming ? Cursor.HAND : null);
         Tooltip.install(statusBox, tip(resuming ? "Opening the last project and image…" : start ? "Start — click: recent projects · double-click: last project and image"
-            : (recording ? "Recording — click: pause the capture" : controller.isCapturePaused() ? "Capture paused — click: resume"
-                : "Paused") + " · double-click: close the project"));
+            : (recording ? "Recording — click: pause the capture" : !controller.isCapturePaused() ? "Paused"
+                : controller.hasActiveImage() ? "Capture paused — click: resume" : QTraceI18n.t("capture.paused.noimage"))
+              + " · double-click: close the project"));
         if (recording && captureBlink == null) startBlink();
         else if (!recording) stopBlink();
 
