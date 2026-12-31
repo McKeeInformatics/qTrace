@@ -22,12 +22,15 @@ package io.qtrace;
 import java.io.IOException;
 
 /**
- * A reader met an encrypted record (age v1) it cannot open: without the Encrypt module, or before
- * the version of it that reads records (encrypt.md, lot E3). Its message is the sentence to show.
+ * A reader met an encrypted record (age v1) it cannot open: without the Encrypt module, with one too
+ * old to read records, or given an encrypted file on its own. Its message is the sentence to show.
  */
 public class EncryptedRecordException extends IOException {
 
     public EncryptedRecordException() {
-        super(QTraceI18n.t(PayloadCiphers.entitled() == null ? "record.encrypted.noModule" : "record.encrypted.notYet"));
+        super(QTraceI18n.t(PayloadCiphers.entitled() == null ? "record.encrypted.noModule" : "record.encrypted.fileAlone"));
     }
+
+    /** @param key the sentence, in Core's texts */
+    EncryptedRecordException(String key) { super(QTraceI18n.t(key)); }
 }

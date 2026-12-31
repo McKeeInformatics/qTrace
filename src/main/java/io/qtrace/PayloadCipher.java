@@ -26,7 +26,7 @@ import java.util.concurrent.CompletionStage;
  * The choice is made at the stamp: Validate &amp; Stamp shows an Encrypt box when a cipher is
  * there, checked as {@link #encryptByDefault} says; a record stamped with it is sealed on this
  * workstation ({@link RecordEncryption}) and only its ciphertext ever leaves it.
- * Reading an encrypted record back is a later lot (encrypt.md, E3).
+ * An encrypted record is read back with {@link #opening} ({@link EncryptedRecord}).
  */
 public interface PayloadCipher {
 
@@ -47,4 +47,11 @@ public interface PayloadCipher {
      * waits, nothing is written, and nothing is ever stamped in clear instead.
      */
     CompletionStage<RecordSealing> prepare(javafx.stage.Window owner);
+
+    /**
+     * This device's key, unlocked to open one record. Never called on the FX thread: it may wait for the
+     * module's own passphrase prompt. Throws, with the sentence to show, when this workstation has no key.
+     * A module that predates it says it must be updated.
+     */
+    default RecordOpening opening() throws java.io.IOException { throw new EncryptedRecordException("record.encrypted.oldModule"); }
 }

@@ -1,3 +1,17 @@
+## What's new in v1.2.26
+
+### New - Ready for encrypted records
+With the qTrace Encrypt module, a record can be encrypted on your computer when you stamp it, and opened again in the replay player with your computer's key.
+Before anything is opened, qTrace checks that each file is the one the certificate signs.
+The module is not part of this release: without it, nothing changes.
+
+### Player 0.1.12 - Opens encrypted records
+An encrypted record opens by its ID, like any other, on a computer it was encrypted for.
+
+### Upload 0.2.5 - Sends encrypted records as they are
+An encrypted record leaves the computer as ciphertext only, with its public proof.
+
+
 ## What's new in v1.2.25
 
 ### New - qTrace reads certificates 1.2

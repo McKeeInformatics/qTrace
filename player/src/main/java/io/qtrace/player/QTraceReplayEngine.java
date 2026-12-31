@@ -91,12 +91,89 @@ public class QTraceReplayEngine {
             CERT_BY_TOKEN.put(src.token(), certId);
             TOKEN_BY_CERT.put(certId, src.token());
         }
-        return readable(fetchUrl(RecordSource.contentUrl(BASE_URL, certId, "qtrace", TOKEN_BY_CERT.get(certId))));
+        String token = TOKEN_BY_CERT.get(certId);
+        byte[] stored = fetchBytes(RecordSource.contentUrl(BASE_URL, certId, "qtrace", token), 5);
+        opened = null; // the previous record's decrypted files go
+        if (!io.qtrace.SealedRecord.isAge(stored)) return new String(stored, java.nio.charset.StandardCharsets.UTF_8);
+        io.qtrace.PayloadCipher cipher = io.qtrace.PayloadCiphers.entitled();
+        if (cipher == null) throw new io.qtrace.EncryptedRecordException();
+        opened = openEncrypted(BASE_URL, certId, token, stored, cipher.opening());
+        io.qtrace.ActivityLog.add(io.qtrace.QTraceI18n.f(opened.own() ? "record.encrypted.opened" : "record.encrypted.otherSigner", certId));
+        return opened.qtrace();
     }
 
     /**
-     * A record encrypted by its author (age v1, the Encrypt module) stops here with the sentence to
-     * show ("Install Encrypt..."), rather than as JSON that does not parse. Reading one is lot E3.
+     * An encrypted record once opened: its .qtrace and its classifiers, in memory, by the name each has in clear.
+     * They are decrypted together with it, so that the key is let go at once; the last record opened only.
+     */
+    record Opened(String certId, String qtrace, boolean own, Map<String, Map<String, byte[]>> files, Map<String, Map<String, String>> failed) {}
+
+    private static volatile Opened opened;
+
+    static Opened openEncrypted(String base, String certId, String token, byte[] sealedQtrace, io.qtrace.RecordOpening key)
+            throws IOException, InterruptedException {
+        io.qtrace.EncryptedRecord record = io.qtrace.EncryptedRecord.open(certId,
+            fetchBytes(RecordSource.contentUrl(base, certId, "qtcert", token), 5),
+            fetchBytes(RecordSource.contentUrl(base, certId, "qtsession", token), 5), sealedQtrace, key);
+        Map<String, Map<String, byte[]>> files = new LinkedHashMap<>();
+        Map<String, Map<String, String>> failed = new LinkedHashMap<>();
+        for (String[] kind : new String[][]{{"classifier", "classifiers"}, {"object-classifier", "object-classifiers"}}) {
+            Map<String, byte[]> clear = new LinkedHashMap<>();
+            Map<String, String> why = new LinkedHashMap<>();
+            files.put(kind[0], clear);
+            failed.put(kind[0], why);
+            List<io.qtrace.EncryptedRecord.SideFile> wanted = record.files(kind[0]);
+            if (wanted.isEmpty()) continue;
+            Map<String, String> urls = new LinkedHashMap<>();
+            String listing = null;
+            try {
+                for (JsonElement el : JsonParser.parseString(fetchUrl(RecordSource.contentUrl(base, certId, kind[1], token))).getAsJsonArray())
+                    urls.put(el.getAsJsonObject().get("name").getAsString(), el.getAsJsonObject().get("url").getAsString());
+            } catch (IOException | RuntimeException e) {
+                listing = reason(e);
+            }
+            for (io.qtrace.EncryptedRecord.SideFile f : wanted) {
+                String url = urls.get(f.storedName());
+                // Its name comes from the sealed session: still a file name, never a path out of the folder.
+                if (!plainName(f.name())) why.put(f.name(), "not a plain file name");
+                else if (url == null) why.put(f.name(), listing != null ? listing : "not in the workspace");
+                else try {
+                    clear.put(f.name(), record.open(f, fetchBytes(url, 5), key));
+                } catch (IOException e) {
+                    why.put(f.name(), reason(e));
+                }
+            }
+        }
+        return new Opened(certId, record.qtrace(), key.isOwnIdentity(record.signer()), files, failed);
+    }
+
+    /** The decrypted files of one role written into {@code dir} (the Player's temp folder, its owner's only, deleted after). */
+    static DownloadResult writeOpened(Opened o, String role, String suffix, Path dir) throws IOException {
+        List<String> succeeded = new ArrayList<>();
+        Map<String, String> failed = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> f : o.files().get(role).entrySet()) {
+            Files.write(dir.resolve(f.getKey()), f.getValue());
+            succeeded.add(withoutSuffix(f.getKey(), suffix));
+        }
+        o.failed().get(role).forEach((name, why) -> failed.put(withoutSuffix(name, suffix), why));
+        return new DownloadResult(succeeded, failed);
+    }
+
+    private static String withoutSuffix(String name, String suffix) {
+        return name.endsWith(suffix) ? name.substring(0, name.length() - suffix.length()) : name;
+    }
+
+    private static boolean plainName(String name) {
+        return name != null && !name.isBlank() && !name.contains("/") && !name.contains("\\") && !name.contains("..");
+    }
+
+    private static String reason(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
+    /**
+     * A local file that is an encrypted one (age v1, the Encrypt module) stops here with the sentence to show,
+     * rather than as JSON that does not parse: its certificate is needed to open it, so it is opened by its ID.
      */
     static String readable(String qtrace) throws io.qtrace.EncryptedRecordException {
         if (qtrace != null && qtrace.startsWith(io.qtrace.SealedRecord.AGE_HEADER)) throw new io.qtrace.EncryptedRecordException();
@@ -123,6 +200,8 @@ public class QTraceReplayEngine {
     public static DownloadResult downloadClassifiers(String certId, Path tempDir)
             throws IOException, InterruptedException {
         Files.createDirectories(tempDir);
+        Opened o = opened;
+        if (o != null && o.certId().equals(certId)) return writeOpened(o, "classifier", ".json", tempDir);
         String apiUrl = RecordSource.contentUrl(BASE_URL, certId, "classifiers", TOKEN_BY_CERT.get(certId));
         String json = fetchUrl(apiUrl);
 
@@ -165,6 +244,11 @@ public class QTraceReplayEngine {
      * "this record has none".
      */
     public static DownloadResult downloadObjectClassifiers(String certId, Path dir) throws IOException, InterruptedException {
+        Opened o = opened;
+        if (o != null && o.certId().equals(certId)) {
+            Files.createDirectories(dir);
+            return writeOpened(o, "object-classifier", "", dir);
+        }
         return downloadObjectClassifiers(BASE_URL, certId, TOKEN_BY_CERT.get(certId), dir);
     }
 
@@ -1164,14 +1248,14 @@ public class QTraceReplayEngine {
     }
 
     private static String fetchUrl(String url) throws IOException, InterruptedException {
-        return fetchUrl(url, 5);
+        return new String(fetchBytes(url, 5), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /**
      * GET as text. Redirects are followed by hand: a record download answers with a redirect to
      * a signed storage URL, and the licence presented to qtrace.ca must not travel there.
      */
-    private static String fetchUrl(String url, int redirectsLeft) throws IOException, InterruptedException {
+    private static byte[] fetchBytes(String url, int redirectsLeft) throws IOException, InterruptedException {
         HttpClient client = QTraceHttp.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -1183,16 +1267,16 @@ public class QTraceReplayEngine {
         // qtrace.ca hands a record's content only to who may read it: say who is asking.
         String jwt = RecordSource.sendsLicence(BASE_URL, url) ? bearer() : null;
         if (jwt != null) req.header("Authorization", "Bearer " + jwt);
-        HttpResponse<String> resp = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<byte[]> resp = client.send(req.build(), HttpResponse.BodyHandlers.ofByteArray());
         int status = resp.statusCode();
         if (status >= 300 && status < 400) {
             String location = resp.headers().firstValue("Location").orElse(null);
             if (location == null || redirectsLeft <= 0) throw new IOException("HTTP " + status + " from " + url);
-            return fetchUrl(URI.create(url).resolve(location).toString(), redirectsLeft - 1);
+            return fetchBytes(URI.create(url).resolve(location).toString(), redirectsLeft - 1);
         }
         if (status >= 300) {
             String refusal = RecordSource.refusal(status);
-            throw new StatusException(status, refusal != null ? refusal : "HTTP " + status + " from " + url + ": " + resp.body());
+            throw new StatusException(status, refusal != null ? refusal : "HTTP " + status + " from " + url + ": " + new String(resp.body(), java.nio.charset.StandardCharsets.UTF_8));
         }
         return resp.body();
     }
