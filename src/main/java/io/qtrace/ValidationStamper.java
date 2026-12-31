@@ -402,6 +402,9 @@ public class ValidationStamper {
             + "-fx-text-fill: " + TEXT_SUB + "; -fx-cursor: hand; -fx-font-size: 12;");
         Button stampBtn = (Button) pane.lookupButton(ButtonType.OK);
         stampBtn.setText("Stamp");
+        // Its text grows while it checks ("Checking your keys…"): the button follows it, never "Che…".
+        javafx.scene.control.ButtonBar.setButtonUniformSize(stampBtn, false);
+        stampBtn.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         stampBtn.setStyle("-fx-background-color: " + TEAL + "; -fx-text-fill: " + BG_BASE + ";"
             + "-fx-background-radius: 6; -fx-cursor: hand; -fx-font-size: 12; -fx-font-weight: bold;"
             + "-fx-padding: 6 22 6 22;");
