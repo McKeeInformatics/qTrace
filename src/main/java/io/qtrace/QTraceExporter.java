@@ -21,6 +21,8 @@ package io.qtrace;
 
 import com.google.gson.*;
 import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageChannel;
+import qupath.lib.images.servers.PixelCalibration;
 import qupath.lib.io.GsonTools;
 import qupath.lib.objects.PathObject;
 import qupath.lib.plugins.workflow.WorkflowStep;
@@ -44,13 +46,22 @@ import java.util.stream.Collectors;
  * Structure:
  *   root.qtrace_format = "2.0"
  *   root.image         — written once on first export, never overwritten
+ *                        (its pixel_calibration = the pixel size at that first export,
+ *                        its channel_list = the image's channels by name at that first export)
  *   root.sessions[]    — one entry appended per export
  *
  * Each session captures the full provenance for that user/machine/timestamp:
  *   steps, alignment, pixel_classifiers, cell_intensity_classifications,
- *   annotations (with per-author breakdown), validation stamp, git hash.
+ *   annotations (with per-author breakdown), validation stamp, git hash,
+ *   and image_calibration: the pixel size in force at that export (QuPath lets it be
+ *   changed by hand, and every µm measurement after the change depends on it),
+ *   and image_channels: the image's channels as named at that export (the Image tab renames them).
  */
 public class QTraceExporter {
+
+    /** Views the session being built points at, written beside the trace folder by {@link #export}. */
+    private final List<DisplayView> pendingViews = new ArrayList<>();
+
 
     private static final Gson GSON = new GsonBuilder()
         .setPrettyPrinting()
@@ -124,19 +135,11 @@ public class QTraceExporter {
         Path project = QTraceConfig.currentProjectDir();
         gitParent = project != null ? new ProjectHistory(project).lastCommitTouching(outFile) : null;
 
-        JsonObject root;
-        if (Files.exists(outFile)) {
-            try {
-                root = JsonParser.parseString(Files.readString(outFile)).getAsJsonObject();
-                if (!root.has("sessions") || !root.get("sessions").isJsonArray())
-                    root = buildFreshRoot(imageData);
-            } catch (Exception e) {
-                root = buildFreshRoot(imageData);
-            }
-        } else {
-            root = buildFreshRoot(imageData);
-        }
+        JsonObject root = readExisting(outFile);
+        if (root == null) root = buildFreshRoot(imageData);
 
+        completeImageHash(root, logger.getImageHash());
+        pendingViews.clear();
         JsonObject session = buildSession(imageData, outputDir, imageName, root);
 
         // DAG v1: chain this commit to the previous one (last existing session_id).
@@ -154,8 +157,42 @@ public class QTraceExporter {
             root.addProperty("status",       stamp.statusLabel());
         }
 
-        Files.writeString(outFile, GSON.toJson(root));
+        AtomicFiles.writeString(outFile, GSON.toJson(root));
+        writeViews(DisplayView.dirFor(outputDir), session);
         return outFile;
+    }
+
+    /** The views the session points at, each in its own file (already there: left as it is). */
+    private void writeViews(Path viewsDir, JsonObject session) {
+        String sid = session.has("session_id") ? session.get("session_id").getAsString() : null;
+        for (DisplayView v : pendingViews) {
+            try {
+                v.writeTo(viewsDir, QTraceController.currentContributor(), sid);
+            } catch (IOException e) {
+                ActivityLog.add("[Views] WARNING: could not write " + v.id() + " - " + e.getMessage());
+            }
+        }
+        pendingViews.clear();
+    }
+
+    /**
+     * The record a commit extends: the image's .qtrace as it is on disk, or null when there is none to extend.
+     * One that can't be read (cut short by an interrupted write, damaged, not a record) is set aside with its
+     * bytes, never written over, and the activity log says where it went: the history stays recoverable.
+     */
+    static JsonObject readExisting(Path outFile) throws IOException {
+        if (!Files.exists(outFile)) return null;
+        try {
+            JsonObject root = JsonParser.parseString(Files.readString(outFile)).getAsJsonObject();
+            if (root.has("sessions") && root.get("sessions").isJsonArray()) return root;
+        } catch (Exception unreadable) {
+            // set aside below
+        }
+        Path kept = AtomicFiles.setAside(outFile);
+        String message = QTraceI18n.f("export.unreadableSetAside", outFile.getFileName(), kept.getFileName());
+        System.err.println("[qTrace] " + message);
+        ActivityLog.add(message);
+        return null;
     }
 
     /**
@@ -184,7 +221,7 @@ public class QTraceExporter {
 
             String filename = resolvedFile.getFileName().toString();
             // Replace any existing entry for the same (type, filename) rather than duplicate —
-            // e.g. re-exporting overwrites the thumbnail in place.
+            // e.g. a file written again under the same name.
             JsonArray kept = new JsonArray();
             for (var el : manifest) {
                 JsonObject f = el.getAsJsonObject();
@@ -202,7 +239,7 @@ public class QTraceExporter {
             manifest.add(entry);
 
             lastSession.add("external_files", manifest);
-            Files.writeString(qtraceFile, GSON.toJson(root));
+            AtomicFiles.writeString(qtraceFile, GSON.toJson(root));
         } catch (Exception ignored) {
             // Best-effort — the .qtrace itself was already written successfully.
         }
@@ -276,6 +313,16 @@ public class QTraceExporter {
 
     // ── Root document ─────────────────────────────────────────────────────────
 
+    /**
+     * Fills in the image hash the first export did not know yet (computed in the background on a
+     * big slide): the views of every later session are made with it. Never replaces a known one.
+     */
+    static void completeImageHash(JsonObject root, String hash) {
+        if (hash == null || root == null || !root.has("image") || !root.get("image").isJsonObject()) return;
+        JsonObject image = root.getAsJsonObject("image");
+        if (!image.has("sha256") || image.get("sha256").isJsonNull()) image.addProperty("sha256", hash);
+    }
+
     private JsonObject buildFreshRoot(ImageData<BufferedImage> imageData) {
         JsonObject root = new JsonObject();
         root.addProperty("qtrace_format", "2.0");
@@ -287,6 +334,8 @@ public class QTraceExporter {
         image.addProperty("width",    imageData.getServer().getWidth());
         image.addProperty("height",   imageData.getServer().getHeight());
         image.addProperty("channels", imageData.getServer().nChannels());
+        image.add("pixel_calibration", pixelCalibrationOf(imageData));
+        image.add("channel_list", channelList(imageData.getServer().getMetadata().getChannels()));
         var uris = imageData.getServer().getURIs();
         if (!uris.isEmpty()) image.addProperty("uri", uris.iterator().next().toString());
         root.add("image", image);
@@ -314,6 +363,8 @@ public class QTraceExporter {
         } catch (Exception ignored) {
             session.addProperty("qupath_version", "(unknown)");
         }
+        session.add("image_calibration", pixelCalibrationOf(imageData));
+        session.add("image_channels", channelList(imageData.getServer().getMetadata().getChannels()));
 
         // Validation stamp
         if (stamp != null) {
@@ -403,7 +454,7 @@ public class QTraceExporter {
         session.add("pixel_classifiers", buildClassifiersArray());
 
         // Object classifiers
-        session.add("object_classifiers", buildObjectClassifiersArray());
+        session.add("object_classifiers", buildObjectClassifiersArray(outputDir, imageName));
 
         // Imported object files (File > Import objects from file) — writes each companion
         // file into outputDir next to the .qtrace, same call site as ThumbnailGenerator.
@@ -424,6 +475,13 @@ public class QTraceExporter {
         JsonArray displaySettingsArr = buildDisplaySettingsArray();
         session.add("display_settings", displaySettingsArr);
         session.addProperty("display_settings_count", displaySettingsArr.size());
+        // The view the image is in as the session is committed: at a stamp, the validated view.
+        DisplaySettingsRecord shown = logger.currentDisplaySettings();
+        if (shown != null) {
+            DisplayView view = DisplayView.of(shown, logger.getImageHash());
+            pendingViews.add(view);
+            session.add("view", viewBlock(view, stamp != null));
+        }
 
         // Class panel (Add/Remove > Add class, Remove class, Populate from…) — scriptable,
         // replayed as real steps by QTraceReplayEngine (see ClassListRecord).
@@ -627,45 +685,56 @@ public class QTraceExporter {
 
     private JsonArray buildClassifiersArray() {
         JsonArray arr = new JsonArray();
-        for (ClassifierRecord clf : logger.getKnownClassifiers().values()) {
-            JsonObject co = new JsonObject();
-            co.addProperty("name",                    clf.name);
-            co.addProperty("saved_at",                clf.savedAt.toString());
-            co.addProperty("saved_by_user",           clf.savedByUser);
-            String imgShort = (clf.imageHashAtSave != null && clf.imageHashAtSave.length() >= 16)
-                ? clf.imageHashAtSave.substring(0, 16) + "..." : clf.imageHashAtSave;
-            co.addProperty("image_sha256_at_save",    imgShort);
-            co.addProperty("sha256",                  clf.sha256);
-            co.addProperty("git_hash",                clf.gitHash);
-            co.addProperty("classifier_type",         clf.classifierType);
-            co.addProperty("output_type",             clf.outputType);
-            co.addProperty("resolution_um",           clf.resolutionUm);
-            co.add("features",                        clf.features);
-            co.addProperty("n_channels",              clf.channels.size());
-            co.add("channels",                        clf.channels);
-            co.add("scales",                          clf.scales);
-            co.addProperty("local_normalization",       clf.localNormType  != null ? clf.localNormType  : "");
-            co.addProperty("local_normalization_scale", clf.localNormScale);
-            co.add("advanced_params",                   clf.advancedParams);
-            co.add("classes",                           clf.classes);
-            co.addProperty("n_training_regions",      clf.trainingAnnotationIds.size());
-            JsonArray trainingImagesArr = new JsonArray();
-            clf.trainingImages.forEach(trainingImagesArr::add);
-            co.add("training_images",                 trainingImagesArr);
-            co.addProperty("training_geojson",        clf.trainingGeojsonFile);
-            co.addProperty("tpc_file",                clf.tpcFilePath);
-            co.addProperty("fidelity",                clf.fidelity().name());
-            co.addProperty("modified_after_training", clf.modifiedAfterTraining);
-            if (clf.appliedAtStepOrder >= 0) co.addProperty("applied_at_step", clf.appliedAtStepOrder);
-            if (clf.objectsCreated     >= 0) co.addProperty("objects_created",  clf.objectsCreated);
-            arr.add(co);
-        }
+        for (ClassifierRecord clf : logger.getKnownClassifiers().values()) arr.add(classifierJson(clf));
         return arr;
     }
 
-    private JsonArray buildObjectClassifiersArray() {
+    static JsonObject classifierJson(ClassifierRecord clf) {
+        JsonObject co = new JsonObject();
+        co.addProperty("name",                    clf.name);
+        co.addProperty("saved_at",                clf.savedAt.toString());
+        co.addProperty("saved_by_user",           clf.savedByUser);
+        String imgShort = (clf.imageHashAtSave != null && clf.imageHashAtSave.length() >= 16)
+            ? clf.imageHashAtSave.substring(0, 16) + "..." : clf.imageHashAtSave;
+        co.addProperty("image_sha256_at_save",    imgShort);
+        co.addProperty("sha256",                  clf.sha256);
+        co.addProperty("git_hash",                clf.gitHash);
+        co.addProperty("classifier_type",         clf.classifierType);
+        co.addProperty("output_type",             clf.outputType);
+        co.addProperty("resolution_um",           clf.resolutionUm);
+        co.add("features",                        clf.features);
+        co.addProperty("n_channels",              clf.channels.size());
+        co.add("channels",                        clf.channels);
+        co.add("scales",                          clf.scales);
+        co.addProperty("local_normalization",       clf.localNormType  != null ? clf.localNormType  : "");
+        co.addProperty("local_normalization_scale", clf.localNormScale);
+        co.add("advanced_params",                   clf.advancedParams);
+        co.add("classes",                           clf.classes);
+        co.addProperty("n_training_regions",      clf.trainingAnnotationIds.size());
+        JsonObject threshold = PixelClassifierRule.threshold(clf.jsonContent);   // a thresholder: its value, channel, smoothing
+        if (threshold != null) co.add("threshold", threshold);
+        JsonArray trainingImagesArr = new JsonArray();
+        clf.trainingImages.forEach(trainingImagesArr::add);
+        co.add("training_images",                 trainingImagesArr);
+        co.addProperty("training_geojson",        clf.trainingGeojsonFile);
+        co.addProperty("tpc_file",                clf.tpcFilePath);
+        co.addProperty("fidelity",                clf.fidelity().name());
+        co.addProperty("modified_after_training", clf.modifiedAfterTraining);
+        if (clf.appliedAtStepOrder >= 0) co.addProperty("applied_at_step", clf.appliedAtStepOrder);
+        if (clf.objectsCreated     >= 0) co.addProperty("objects_created",  clf.objectsCreated);
+        if (clf.loadedOnly) co.addProperty("loaded", true);   // absent = trained or saved here
+        return co;
+    }
+
+    /**
+     * Each saved object classifier: its name and who saved it (as ever), what it is (measurement, threshold,
+     * classes, components...), its fingerprint, and a copy of its file in {@code <file>.qtrace.files/object_classifiers/}
+     * that the Player replays with.
+     */
+    private JsonArray buildObjectClassifiersArray(Path outputDir, String imageName) {
         JsonArray arr = new JsonArray();
         for (JsonObject obj : logger.getKnownObjectClassifiers()) arr.add(obj);
+        ObjectClassifierFiles.exportCompanions(arr, ObjectClassifierFiles.copiesDir(), fileFor(outputDir, imageName));
         return arr;
     }
 
@@ -763,14 +832,12 @@ public class QTraceExporter {
     }
 
     /**
-     * Brightness & contrast (View > Brightness/contrast) — {@code scriptable} is always true,
-     * unlike measurement maps: every field has a public ImageDisplay/QuPathViewer scripting
-     * equivalent (see DisplaySettingsRecord's javadoc), so QTraceReplayEngine generates a real
-     * executable step from each entry instead of a display-only warning row.
+     * The session's {@code display_settings[]}: each change as the Player replays it, and the id of
+     * the {@link DisplayView} it is (the view's own file is written beside the trace folder).
      */
-    private JsonArray buildDisplaySettingsArray() {
+    static JsonArray displaySettingsArray(List<DisplaySettingsRecord> records, String imageHash) {
         JsonArray arr = new JsonArray();
-        for (DisplaySettingsRecord ds : logger.getDisplaySettingsRecords()) {
+        for (DisplaySettingsRecord ds : records) {
             JsonObject dso = new JsonObject();
             JsonArray channelsArr = new JsonArray();
             for (DisplaySettingsRecord.ChannelSetting ch : ds.channels) {
@@ -782,6 +849,7 @@ public class QTraceExporter {
                 co.addProperty("selected", ch.selected());
                 channelsArr.add(co);
             }
+            dso.addProperty("view_id",           DisplayView.of(ds, imageHash).id());
             dso.add("channels", channelsArr);
             dso.addProperty("gamma",             ds.gamma);
             dso.addProperty("grayscale",         ds.grayscale);
@@ -791,6 +859,26 @@ public class QTraceExporter {
             arr.add(dso);
         }
         return arr;
+    }
+
+    /**
+     * The session's {@code view}: the display the image had when the session was committed,
+     * {@code at} its stamp (the validated view) or its save.
+     */
+    static JsonObject viewBlock(DisplayView view, boolean stamped) {
+        JsonObject o = new JsonObject();
+        o.addProperty("view_id", view.id());
+        o.addProperty("at", stamped ? "stamp" : "save");
+        // The view itself too: the .qtview files stay in the project, an uploaded record travels alone.
+        o.add("settings", view.toJson());
+        return o;
+    }
+
+    /** Brightness &amp; contrast, keys, scripts: every display change, replayed as real steps (see DisplaySettingsRecord). */
+    private JsonArray buildDisplaySettingsArray() {
+        List<DisplaySettingsRecord> records = logger.getDisplaySettingsRecords();
+        for (DisplaySettingsRecord ds : records) pendingViews.add(DisplayView.of(ds, logger.getImageHash()));
+        return displaySettingsArray(records, logger.getImageHash());
     }
 
     private JsonArray buildDetectionCorrectionsArray() {
@@ -1011,6 +1099,47 @@ public class QTraceExporter {
             } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    /**
+     * The image's channels in order, each {@code {name, color?}} ({@code #rrggbb}): the names carry the markers
+     * ("FITC (pan-cytokeratin)") when the lab named them so. An RGB brightfield image lists Red, Green, Blue.
+     */
+    static JsonArray channelList(java.util.List<ImageChannel> channels) {
+        JsonArray arr = new JsonArray();
+        if (channels == null) return arr;
+        for (ImageChannel ch : channels) {
+            JsonObject c = new JsonObject();
+            c.addProperty("name", ch.getName());
+            Integer rgb = ch.getColor();
+            if (rgb != null) c.addProperty("color", String.format(java.util.Locale.ROOT, "#%06x", rgb & 0xFFFFFF));
+            arr.add(c);
+        }
+        return arr;
+    }
+
+    /** The image's pixel size and magnification as QuPath holds them now (Image tab). */
+    private static JsonObject pixelCalibrationOf(ImageData<BufferedImage> imageData) {
+        var server = imageData.getServer();
+        return pixelCalibration(server.getPixelCalibration(), server.getMetadata().getMagnification());
+    }
+
+    /**
+     * Pixel size block. {@code calibrated} false = the image has no size in µm (QuPath shows
+     * "px"): no size is written then, never a guessed one. An unknown magnification or z spacing
+     * is left out rather than written as NaN.
+     */
+    static JsonObject pixelCalibration(PixelCalibration cal, double magnification) {
+        JsonObject c = new JsonObject();
+        boolean calibrated = cal != null && cal.hasPixelSizeMicrons();
+        c.addProperty("calibrated", calibrated);
+        if (calibrated) {
+            c.addProperty("pixel_width_um",  cal.getPixelWidthMicrons());
+            c.addProperty("pixel_height_um", cal.getPixelHeightMicrons());
+        }
+        if (cal != null && cal.hasZSpacingMicrons()) c.addProperty("z_spacing_um", cal.getZSpacingMicrons());
+        if (Double.isFinite(magnification) && magnification > 0) c.addProperty("magnification", magnification);
+        return c;
     }
 
     /** Session {@code git} block — the commit this session extends — or null when there is none. */

@@ -180,7 +180,7 @@ public class QTraceAboutDialog {
             case COMPLIANCE -> YELLOW;
             case CERTIFIED  -> GREEN;
         };
-        String badgeText   = inactive ? "Compliance — " + inactiveWord() : switch (mode) {
+        String badgeText   = inactive ? "Compliance - " + inactiveWord() : switch (mode) {
             case CORE       -> "Core";
             case COMPLIANCE -> "Compliance";
             case CERTIFIED  -> "✓ Certified";
@@ -211,7 +211,7 @@ public class QTraceAboutDialog {
         box.getChildren().addAll(nameRow, version, tagline);
 
         if (inactive) {
-            Label warn = new Label("⚠ Your qTrace identity certificate is no longer active — running in Core mode.");
+            Label warn = new Label("⚠ Your qTrace identity certificate is no longer active: running in Core mode.");
             Theme.text(warn, inactiveColor());
             warn.setFont(Font.font("System", FontWeight.BOLD, 11));
             warn.setWrapText(true);
@@ -307,7 +307,7 @@ public class QTraceAboutDialog {
 
         // Compliance features
         String[] complianceFeatures = {
-            "Dashboard — multi-image viewer",
+            "Dashboard: multi-image viewer",
             "Batch export for full cohorts",
             "Validation Stamp (expert sign-off)",
             "ED25519 cryptographic signing",
@@ -356,7 +356,7 @@ public class QTraceAboutDialog {
         stdLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
         Theme.text(stdLabel, TEAL);
 
-        Label descLabel = new Label("— " + description);
+        Label descLabel = new Label("- " + description);
         descLabel.setFont(Font.font("System", 11));
         Theme.text(descLabel, TEXT_MUTED);
 
@@ -480,7 +480,7 @@ public class QTraceAboutDialog {
             name.setFont(Font.font("System", FontWeight.BOLD, 12));
             Theme.text(name, on ? TEXT_MAIN : TEXT_MUTED);
             name.setMinWidth(110);
-            Label detail = new Label(on ? "v" + version : "v" + version + " — no longer included in your licence");
+            Label detail = new Label(on ? "v" + version : "v" + version + " - no longer included in your licence");
             detail.setFont(Font.font("System", 11));
             Theme.text(detail, on ? TEXT_SUB : TEXT_MUTED);
             HBox row = new HBox(8, name, detail);

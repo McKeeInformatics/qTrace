@@ -78,6 +78,7 @@ public final class CertificateV12 {
     private static final Map<String, Pattern> ROLE_REF = Map.of(
         "session", Pattern.compile("session"), "thumbnail", Pattern.compile("thumbnail"),
         "geojson", Pattern.compile("geojson"), "classifier", Pattern.compile("classifier/[1-9][0-9]*"),
+        "object-classifier", Pattern.compile("object-classifier/[1-9][0-9]*"),
         "import", Pattern.compile("import/[1-9][0-9]*"));
     /** The keys of a manifest entry by encoding: an encrypted file publishes only its stored bytes'
      *  hash and size (decision Q6); its plain hash lives in the encrypted content. */

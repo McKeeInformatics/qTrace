@@ -144,8 +144,19 @@ public class ReplayLogWriter implements AutoCloseable {
         flush();
     }
 
-    /** Appends one step's outcome and flushes immediately. */
     /**
+     * Notes, at the tail of the log, what happened to the image's work as the batch moved on
+     * ("Saved X", or why it was not). Like {@link #appendBatchTransition}: after the summary,
+     * which stays what the fingerprint covers.
+     */
+    public void appendNote(String note) throws IOException {
+        writeLine("");
+        writeLine("=== batch: " + note + " ===");
+        flush();
+    }
+
+    /**
+     * Appends one step's outcome and flushes immediately.
      * Steps unchecked in Instructions ({@code SKIPPED_EXCLUDED}) still count toward the summary
      * and are still listed by number in the header's {@code excluded_steps} line, but don't get
      * their own line in the step-by-step body — with hundreds of steps and only a handful
@@ -162,7 +173,7 @@ public class ReplayLogWriter implements AutoCloseable {
         writeLine(String.format("[Step %d] %-16s %-30s %-20s (%dms)%s",
             step.index(), step.type(), truncate(step.title(), 30), result.status(),
             result.durationMs(),
-            result.errorMessage() != null ? " — " + result.errorMessage() : ""));
+            result.errorMessage() != null ? " — " + result.errorMessage() : result.note() != null ? " - " + result.note() : ""));
         flush();
     }
 

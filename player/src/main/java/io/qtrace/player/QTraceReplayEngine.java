@@ -20,6 +20,7 @@
 package io.qtrace.player;
 
 import io.qtrace.net.QTraceHttp;
+import io.qtrace.JarVersion;
 import io.qtrace.QTraceController;
 import io.qtrace.QTraceUpdater;
 import io.qtrace.StampIntegrity;
@@ -147,13 +148,64 @@ public class QTraceReplayEngine {
     }
 
     /**
+     * Downloads the object classifier files of a record into {@code dir}, byte for byte (qtrace.ca lists
+     * them, with a signed URL each: {@code GET /api/verify/<id>/object-classifiers}). Each is saved under the
+     * name it has in the record; whether it is the file the record vouches for is checked afterwards, against
+     * the sha256 in the .qtrace ({@link ObjectClassifierReplay#prepare}). A file that cannot be fetched is
+     * reported, the others are still taken; a list that cannot be read throws, so that nobody mistakes it for
+     * "this record has none".
+     */
+    public static DownloadResult downloadObjectClassifiers(String certId, Path dir) throws IOException, InterruptedException {
+        return downloadObjectClassifiers(BASE_URL, certId, TOKEN_BY_CERT.get(certId), dir);
+    }
+
+    static DownloadResult downloadObjectClassifiers(String base, String certId, String token, Path dir) throws IOException, InterruptedException {
+        Files.createDirectories(dir);
+        String listing;
+        try {
+            listing = fetchUrl(RecordSource.contentUrl(base, certId, "object-classifiers", token));
+        } catch (StatusException e) {
+            // The workflow itself was served: a 404 here is a qtrace.ca from before its files travelled with it.
+            if (e.status == 404 && certId != null && certId.startsWith(WorkflowSource.ID_PREFIX))
+                throw new IOException("qtrace.ca does not serve the object classifier files of a published workflow yet");
+            throw e;
+        }
+        JsonArray entries = JsonParser.parseString(listing).getAsJsonArray();
+        HttpClient client = newClient();
+        List<String> succeeded = new ArrayList<>();
+        Map<String, String> failed = new LinkedHashMap<>();
+        for (JsonElement el : entries) {
+            JsonObject entry = el.getAsJsonObject();
+            String name = entry.get("name").getAsString();
+            // A name is a file name, never a path out of the folder.
+            if (name.isBlank() || name.contains("/") || name.contains("\\") || name.contains("..")) {
+                failed.put(name, "not a plain file name");
+                continue;
+            }
+            try {
+                HttpResponse<byte[]> resp = client.send(HttpRequest.newBuilder().uri(URI.create(entry.get("url").getAsString()))
+                    .timeout(Duration.ofSeconds(30)).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (resp.statusCode() >= 300) {
+                    failed.put(name, "HTTP " + resp.statusCode());
+                    continue;
+                }
+                Files.write(dir.resolve(name), resp.body());
+                succeeded.add(name);
+            } catch (IOException e) {
+                failed.put(name, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            }
+        }
+        return new DownloadResult(succeeded, failed);
+    }
+
+    /**
      * Names of every pixel classifier referenced across all sessions of a .qtrace, in
      * first-seen order (classifiers are identical across sessions — same source used by
      * {@link #buildPreamble}'s restoration loop). Used by the Player to know what to expect
      * from {@link #downloadClassifiers} before rendering its pre-check row.
      */
     public static List<String> extractClassifierNames(String qtraceJson) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonObject root = parsed(qtraceJson).root;
         JsonArray sessions = root.has("sessions") ? root.getAsJsonArray("sessions") : new JsonArray();
         LinkedHashSet<String> names = new LinkedHashSet<>();
         for (JsonElement el : sessions) {
@@ -165,6 +217,91 @@ public class QTraceReplayEngine {
             }
         }
         return new ArrayList<>(names);
+    }
+
+    /**
+     * The pixel classifiers the record only loaded (from the image's history, say) and never trained or saved.
+     * The record keeps no file of them: the replay needs one only when an instruction it runs uses it
+     * ({@link #pixelClassifierVerdict}). A record without the {@code loaded} flag (older ones) has none, and
+     * requires every classifier as before.
+     */
+    public static Set<String> extractLoadedClassifierNames(String qtraceJson) {
+        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonArray sessions = root.has("sessions") ? root.getAsJsonArray("sessions") : new JsonArray();
+        Set<String> loaded = new LinkedHashSet<>();
+        Set<String> trained = new LinkedHashSet<>();
+        for (JsonElement el : sessions) {
+            JsonObject session = el.getAsJsonObject();
+            if (!session.has("pixel_classifiers")) continue;
+            for (JsonElement clfEl : session.getAsJsonArray("pixel_classifiers")) {
+                JsonObject c = clfEl.getAsJsonObject();
+                String name = getString(c, "name");
+                if (name.isBlank()) continue;
+                boolean isLoaded = c.has("loaded") && c.get("loaded").isJsonPrimitive() && c.get("loaded").getAsBoolean();
+                (isLoaded ? loaded : trained).add(name);
+            }
+        }
+        loaded.removeAll(trained);   // trained or saved in any session: required
+        return loaded;
+    }
+
+    /**
+     * What the pre-check says of the pixel classifiers whose file the Player could not get.
+     *
+     * @param missing     the replay needs them and has none: its instructions that use them will fail
+     * @param inProject   only loaded by the record, used by a replayed instruction, and the open project already
+     *                    has the very file the record fingerprinted
+     * @param notReplayed only loaded by the record, and no replayed instruction uses them
+     */
+    public record PixelClassifierVerdict(Map<String, String> missing, List<String> inProject, List<String> notReplayed) {}
+
+    /**
+     * Sorts the classifiers whose file could not be obtained. A trained or saved one is always missing: the replay
+     * needs the record's own file. One the record only loaded (the image's history used it) is needed only when an
+     * instruction of the playlist names it, and then the open project's copy does when it is the recorded file.
+     *
+     * @param failed     classifier name -> why its file could not be obtained
+     * @param loadedOnly {@link #extractLoadedClassifierNames}
+     * @param replayed   the scripts of the instructions the playlist holds
+     * @param inProject  whether the open project has that classifier with the fingerprint the record holds
+     */
+    public static PixelClassifierVerdict pixelClassifierVerdict(Map<String, String> failed, Set<String> loadedOnly,
+            List<String> replayed, java.util.function.Predicate<String> inProject) {
+        Map<String, String> missing = new LinkedHashMap<>();
+        List<String> present = new ArrayList<>();
+        List<String> notReplayed = new ArrayList<>();
+        for (Map.Entry<String, String> f : failed.entrySet()) {
+            String name = f.getKey();
+            if (!loadedOnly.contains(name)) missing.put(name, f.getValue());
+            else if (!usedBy(replayed, name)) notReplayed.add(name);
+            else if (inProject.test(name)) present.add(name);
+            else missing.put(name, f.getValue());
+        }
+        return new PixelClassifierVerdict(missing, present, notReplayed);
+    }
+
+    /** Whether one of the scripts names the classifier, as a whole quoted string ("name" or 'name'). */
+    private static boolean usedBy(List<String> scripts, String name) {
+        for (String s : scripts)
+            if (s != null && (s.contains("\"" + name + "\"") || s.contains("'" + name + "'"))) return true;
+        return false;
+    }
+
+    /** The fingerprint the record holds for each pixel classifier (the last session's when several have one). */
+    public static Map<String, String> pixelClassifierFingerprints(String qtraceJson) {
+        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonArray sessions = root.has("sessions") ? root.getAsJsonArray("sessions") : new JsonArray();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (JsonElement el : sessions) {
+            JsonObject session = el.getAsJsonObject();
+            if (!session.has("pixel_classifiers")) continue;
+            for (JsonElement clfEl : session.getAsJsonArray("pixel_classifiers")) {
+                JsonObject c = clfEl.getAsJsonObject();
+                String name = getString(c, "name"), sha = getString(c, "sha256");
+                if (!name.isBlank() && !sha.isBlank()) out.put(name, sha);
+            }
+        }
+        return out;
     }
 
     /**
@@ -182,10 +319,11 @@ public class QTraceReplayEngine {
     /** @param validatedOnly leave out instructions recorded only in unstamped sessions. */
     public static String generateGroovyScript(String qtraceJson, Path classifierDir, int sessionIndex,
                                               boolean validatedOnly) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        Parsed parsed = parsed(qtraceJson);
+        JsonObject root = parsed.root;
         JsonArray sessions = root.getAsJsonArray("sessions");
-        Map<String, String> recordedExtensions = collectRecordedExtensions(sessions);
-        Map<String, String> fqnToSimple = collectFqnToSimple(sessions);
+        Map<String, String> recordedExtensions = parsed.recordedExtensions();
+        Map<String, String> fqnToSimple = parsed.fqnToSimple();
         List<QTraceExtensionHandler> activeHandlers =
             ExtensionHandlerRegistry.get().activePreambleHandlers(recordedExtensions.keySet());
 
@@ -193,7 +331,7 @@ public class QTraceReplayEngine {
         sb.append(buildPreamble(root, sessions, sessionIndex, classifierDir, recordedExtensions, fqnToSimple, activeHandlers));
 
         // ── Steps — global dedup across all sessions (last occurrence wins) ──────
-        List<ReplayStep> replaySteps = withoutSkipped(extractSteps(sessions, sessionIndex, fqnToSimple, activeHandlers));
+        List<ReplayStep> replaySteps = withoutSkipped(extractSteps(root, sessions, sessionIndex, fqnToSimple, activeHandlers));
         int kept = 0;
         for (ReplayStep step : replaySteps) {
             if (validatedOnly && !step.validated()) continue;
@@ -235,6 +373,12 @@ public class QTraceReplayEngine {
 
     private static void appendStepBlock(StringBuilder sb, ReplayStep step) {
         String label = step.title();
+        if (step.createsObjectClassifier() && !step.isExecutable()) {
+            // Listed for the record, nothing to run: no instruction after it runs this version
+            sb.append("// ── Step ").append(step.index()).append(": ").append(label)
+              .append(" - not needed: no instruction runs this version\n");
+            return;
+        }
         if (!step.validated()) {
             String sid = step.sessionId() != null ? step.sessionId() : "?";
             sb.append("// [unstamped] session ").append(sid, 0, Math.min(8, sid.length()))
@@ -259,10 +403,11 @@ public class QTraceReplayEngine {
      * for the full-script (Script Editor / CLI) path.
      */
     public static String buildPreambleScript(String qtraceJson, Path classifierDir, int sessionIndex) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        Parsed parsed = parsed(qtraceJson);
+        JsonObject root = parsed.root;
         JsonArray sessions = root.getAsJsonArray("sessions");
-        Map<String, String> recordedExtensions = collectRecordedExtensions(sessions);
-        Map<String, String> fqnToSimple = collectFqnToSimple(sessions);
+        Map<String, String> recordedExtensions = parsed.recordedExtensions();
+        Map<String, String> fqnToSimple = parsed.fqnToSimple();
         List<QTraceExtensionHandler> activeHandlers =
             ExtensionHandlerRegistry.get().activePreambleHandlers(recordedExtensions.keySet());
         return buildPreamble(root, sessions, sessionIndex, classifierDir, recordedExtensions, fqnToSimple, activeHandlers);
@@ -277,7 +422,9 @@ public class QTraceReplayEngine {
 
         // ── Header ────────────────────────────────────────────────────────────
         sb.append("// ============================================================\n");
-        sb.append("// QTrace Replay Script  v").append(QTraceController.VERSION).append("\n");
+        // JarVersion, not QTraceController.VERSION: reading that field initialises the controller,
+        // which needs QuPath's GUI, and the standalone CLI generates this script without QuPath.
+        sb.append("// QTrace Replay Script  v").append(JarVersion.of(QTraceController.class)).append("\n");
         sb.append("// Generated   : ").append(Instant.now()).append("\n");
         sb.append("// Image       : ").append(getString(image, "name")).append("\n");
         sb.append("// SHA-256     : ").append(getString(image, "sha256")).append("\n");
@@ -421,6 +568,11 @@ public class QTraceReplayEngine {
             }
         }
 
+        // ── Object classifier restoration: the exact recorded file, or a plain warning ──
+        // The verified copies the creation steps may write (data only: the steps decide, at their place in time)
+        sb.append(ObjectClassifierReplay.copiesBlock(root.toString(), sessionIndex, classifierDir,
+            objectClassifierCreations(root, sessions, sessionIndex, fqnToSimple, activeHandlers)));
+
         return sb.toString();
     }
 
@@ -447,17 +599,42 @@ public class QTraceReplayEngine {
     }
 
     private static List<ReplayStep> extractStepsAll(String qtraceJson, int sessionIndex) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        Parsed parsed = parsed(qtraceJson);
+        JsonObject root = parsed.root;
         JsonArray sessions = root.getAsJsonArray("sessions");
-        Map<String, String> recordedExtensions = collectRecordedExtensions(sessions);
-        Map<String, String> fqnToSimple = collectFqnToSimple(sessions);
+        Map<String, String> recordedExtensions = parsed.recordedExtensions();
+        Map<String, String> fqnToSimple = parsed.fqnToSimple();
         List<QTraceExtensionHandler> activeHandlers =
             ExtensionHandlerRegistry.get().activePreambleHandlers(recordedExtensions.keySet());
-        return extractSteps(sessions, sessionIndex, fqnToSimple, activeHandlers);
+        return extractSteps(root, sessions, sessionIndex, fqnToSimple, activeHandlers, parsed.emitted);
     }
 
-    private static List<ReplayStep> extractSteps(JsonArray sessions, int sessionIndex,
+    /**
+     * The creation steps whose copies the preamble must carry: the scope's, and for a workflow each packet's
+     * played on its own (the Player plays chosen packets one after the other, each with its own steps).
+     */
+    private static List<ReplayStep> objectClassifierCreations(JsonObject root, JsonArray sessions, int sessionIndex,
             Map<String, String> fqnToSimple, List<QTraceExtensionHandler> activeHandlers) {
+        List<ReplayStep> out = new ArrayList<>(extractSteps(root, sessions, sessionIndex, fqnToSimple, activeHandlers));
+        if (sessionIndex < 0 && isWorkflow(root))
+            for (int p = 0; p < sessions.size(); p++) out.addAll(extractSteps(root, sessions, p, fqnToSimple, activeHandlers));
+        out.removeIf(st -> !st.createsObjectClassifier());
+        return out;
+    }
+
+    private static boolean isWorkflow(JsonObject root) {
+        return root.has("kind") && root.get("kind").isJsonPrimitive() && "workflow".equals(root.get("kind").getAsString());
+    }
+
+    private static List<ReplayStep> extractSteps(JsonObject root, JsonArray sessions, int sessionIndex,
+            Map<String, String> fqnToSimple, List<QTraceExtensionHandler> activeHandlers) {
+        return extractSteps(root, sessions, sessionIndex, fqnToSimple, activeHandlers, new java.util.HashMap<>());
+    }
+
+    /** @param emittedCache fragment → its rewritten script, shared by the sessions of one record. */
+    private static List<ReplayStep> extractSteps(JsonObject root, JsonArray sessions, int sessionIndex,
+            Map<String, String> fqnToSimple, List<QTraceExtensionHandler> activeHandlers,
+            Map<String, String> emittedCache) {
         int start = sessionIndex < 0 ? 0 : sessionIndex;
         int end   = sessionIndex < 0 ? sessions.size() : Math.min(sessionIndex + 1, sessions.size());
 
@@ -475,11 +652,19 @@ public class QTraceReplayEngine {
         java.util.Set<String> skippedFrags = new java.util.HashSet<>();
         // The name its step was recorded under ("Set image type", "Script: x.groovy"): the last occurrence's.
         Map<String, String> names = new LinkedHashMap<>();
+        // When it was done (its last occurrence): where an object classifier's creation stands among the instructions
+        Map<String, Instant> times = new LinkedHashMap<>();
+        // One session alone lists what it recorded itself, as the portal's "Scripts executed" does:
+        // each session carries the image's earlier history, which belongs to the sessions before it.
+        boolean ownOnly = sessionIndex >= 0 && !isWorkflow(root);
         for (int i = start; i < end; i++) {
-            JsonObject session = sessions.get(i).getAsJsonObject();
-            String sid = session.has("session_id") && !session.get("session_id").isJsonNull()
-                ? session.get("session_id").getAsString() : null;
+            JsonObject full = sessions.get(i).getAsJsonObject();
+            String sid = full.has("session_id") && !full.get("session_id").isJsonNull()
+                ? full.get("session_id").getAsString() : null;
+            JsonObject session = ownOnly ? recordedBySession(sessions, i) : full;
             names.putAll(fragmentNames(session));
+            times.keySet().removeAll(scriptableFragments(session).keySet());
+            times.putAll(fragmentTimes(session));
             for (Map.Entry<String, Boolean> frag : scriptableFragments(session).entrySet()) {
                 seen.remove(frag.getKey());
                 seen.put(frag.getKey(), sid);
@@ -507,20 +692,30 @@ public class QTraceReplayEngine {
             }
         }
 
+        List<ReplayStep> instructions = new ArrayList<>();
+        List<Instant> instructionTimes = new ArrayList<>();
         for (Map.Entry<String, String> entry : seen.entrySet()) {
             String frag = entry.getKey();
             stepNum++;
-            String emitted = simplifyQualifiedNames(frag, fqnToSimple);
-            for (QTraceExtensionHandler h : activeHandlers)
-                emitted = h.rewriteStepGroovy(emitted);
+            String emitted;
+            synchronized (emittedCache) { emitted = emittedCache.get(frag); }
+            if (emitted == null) {
+                emitted = simplifyQualifiedNames(frag, fqnToSimple);
+                for (QTraceExtensionHandler h : activeHandlers)
+                    emitted = h.rewriteStepGroovy(emitted);
+                synchronized (emittedCache) { emittedCache.put(frag, emitted); }
+            }
             // Listed under the name of its step, as on the portal's "Scripts executed"; a step
             // recorded without a name falls back on the first line of its script.
             String label = names.getOrDefault(frag, "").strip();
+            label = io.qtrace.ObjectClassifierContent.stepTitle(label, frag);
             if (label.isEmpty()) label = emitted.lines().map(String::strip).filter(l -> !l.isBlank()).findFirst().orElse("?");
             if (label.length() > 60) label = label.substring(0, 60) + "…";
-            result.add(new ReplayStep(stepNum, ReplayStep.classify(emitted), label, emitted,
+            instructions.add(new ReplayStep(stepNum, ReplayStep.classify(emitted), label, emitted,
                                       validatedFrags.contains(frag), entry.getValue(), skippedFrags.contains(frag)));
+            instructionTimes.add(times.get(frag));
         }
+        result.addAll(ObjectClassifierReplay.withCreations(sessions, sessionIndex, isWorkflow(root), instructions, instructionTimes));
 
         for (int i = start; i < end; i++) {
             JsonObject session = sessions.get(i).getAsJsonObject();
@@ -536,7 +731,72 @@ public class QTraceReplayEngine {
                 result.add(new ReplayStep(st.index(), st.type(), st.title(), st.groovyFragment(), stamped, sid));
             }
         }
-        return result;
+        // Numbered through the whole list, creations of object classifiers included
+        List<ReplayStep> numbered = new ArrayList<>(result.size());
+        for (ReplayStep st : result) numbered.add(st.withIndex(numbered.size() + 1));
+        return numbered;
+    }
+
+    /** When each active scriptable fragment of one session was done, at its last occurrence (absent when not said). */
+    private static Map<String, Instant> fragmentTimes(JsonObject session) {
+        Map<String, Instant> out = new LinkedHashMap<>();
+        JsonArray steps = session.has("steps") && session.get("steps").isJsonArray()
+            ? session.getAsJsonArray("steps") : new JsonArray();
+        for (JsonElement stepEl : steps) {
+            JsonObject step = stepEl.getAsJsonObject();
+            if (!step.has("script_fragment") || step.get("script_fragment").isJsonNull()) continue;
+            if (step.has("deleted") && step.get("deleted").getAsBoolean()) continue;
+            if (!step.has("is_scriptable") || !step.get("is_scriptable").getAsBoolean()) continue;
+            String frag = step.get("script_fragment").getAsString().strip();
+            if (frag.isBlank()) continue;
+            Instant at = null;
+            try {
+                if (step.has("timestamp") && step.get("timestamp").isJsonPrimitive()) at = Instant.parse(step.get("timestamp").getAsString());
+            } catch (RuntimeException ignored) {
+                // a time that cannot be read is no time
+            }
+            out.remove(frag);
+            if (at != null) out.put(frag, at);
+        }
+        return out;
+    }
+
+    /**
+     * Session {@code index} reduced to the steps it recorded itself — the portal's rule (parseScripts): a step
+     * inherited from an earlier session ({@code pre_tracking}), deleted, or already listed by an earlier session
+     * (same time, command and script) is left to that one. Other members are shared, not copied.
+     */
+    static JsonObject recordedBySession(JsonArray sessions, int index) {
+        java.util.Set<String> before = new java.util.HashSet<>();
+        for (int i = 0; i < index; i++)
+            for (JsonObject step : recordableSteps(sessions.get(i).getAsJsonObject())) before.add(stepKey(step));
+        JsonObject session = sessions.get(index).getAsJsonObject();
+        JsonArray own = new JsonArray();
+        for (JsonObject step : recordableSteps(session)) if (!before.contains(stepKey(step))) own.add(step);
+        JsonObject view = new JsonObject();
+        for (Map.Entry<String, JsonElement> e : session.entrySet()) view.add(e.getKey(), e.getValue());
+        view.add("steps", own);
+        return view;
+    }
+
+    private static List<JsonObject> recordableSteps(JsonObject session) {
+        List<JsonObject> out = new ArrayList<>();
+        if (!session.has("steps") || !session.get("steps").isJsonArray()) return out;
+        for (JsonElement el : session.getAsJsonArray("steps")) {
+            JsonObject step = el.getAsJsonObject();
+            if (step.has("pre_tracking") && step.get("pre_tracking").getAsBoolean()) continue;
+            if (step.has("deleted") && step.get("deleted").getAsBoolean()) continue;
+            if (!step.has("script_fragment") || step.get("script_fragment").isJsonNull()) continue;
+            if (step.get("script_fragment").getAsString().isBlank()) continue;
+            out.add(step);
+        }
+        return out;
+    }
+
+    /** Time, command and script of a step; the script by its (cached) hash, not copied. */
+    private static String stepKey(JsonObject step) {
+        String frag = step.get("script_fragment").getAsString();
+        return getString(step, "timestamp") + "|" + getString(step, "command") + "|" + frag.length() + ":" + frag.hashCode();
     }
 
     /** {@code replay_skip}: the author took this step out of the replay (see Core's ReplaySkip). */
@@ -622,6 +882,9 @@ public class QTraceReplayEngine {
         boolean invertBackground = ds.has("invert_background") && ds.get("invert_background").getAsBoolean();
 
         StringBuilder sb = new StringBuilder();
+        // The viewer's display and QuPath's gamma preference are JavaFX state: the replay runs on its
+        // own thread, so the step does its work on the JavaFX thread and waits for it.
+        sb.append("def _qtraceApplyDisplay = {\n");
         sb.append("def _qtraceDisplay = getCurrentViewer().getImageDisplay()\n");
         for (JsonElement el : channels) {
             JsonObject ch = el.getAsJsonObject();
@@ -645,7 +908,12 @@ public class QTraceReplayEngine {
         }
         sb.append("_qtraceDisplay.setUseGrayscaleLuts(").append(grayscale).append(")\n");
         sb.append("_qtraceDisplay.setUseInvertedBackground(").append(invertBackground).append(")\n");
-        sb.append("getCurrentViewer().setGamma(").append(gamma).append(")\n");
+        // QuPath's gamma is one preference for every viewer (the viewer's own is bound to it):
+        // setting the viewer's is refused with a warning, so the replay sets the preference.
+        sb.append("qupath.lib.gui.prefs.PathPrefs.viewerGammaProperty().set(").append(gamma).append(")\n");
+        sb.append("}\n");
+        sb.append("if (javafx.application.Platform.isFxApplicationThread()) _qtraceApplyDisplay() ")
+          .append("else qupath.fx.utils.FXUtils.callOnApplicationThread(_qtraceApplyDisplay)\n");
 
         String title = String.format("Display settings — %d channel(s), gamma %s", channels.size(), gamma);
         return new ReplayStep(stepNum, "Display settings", title, sb.toString());
@@ -666,7 +934,7 @@ public class QTraceReplayEngine {
      * their own recorded order.
      */
     public static List<ReplayStep> extractMeasurementMapSteps(String qtraceJson, int sessionIndex) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonObject root = parsed(qtraceJson).root;
         JsonArray sessions = root.has("sessions") ? root.getAsJsonArray("sessions") : new JsonArray();
         int start = sessionIndex < 0 ? 0 : sessionIndex;
         int end   = sessionIndex < 0 ? sessions.size() : Math.min(sessionIndex + 1, sessions.size());
@@ -709,24 +977,67 @@ public class QTraceReplayEngine {
     /**
      * Replaces each fully-qualified extension class name by its simple name — the variable the
      * preamble loads it into, so that a missing extension is a warning and not a compile error.
-     * An {@code import} line is left as written: {@code import qupath.imagej.tools.IJTools}
-     * turned into {@code import IJTools} no longer compiles, and with its import in place the
-     * simple name used in the rest of the script resolves to the class itself.
+     * Only code is rewritten. A name inside a string is data: QuPath loads a plugin by the full name
+     * given to {@code runPlugin('qupath.imagej.detect.cells.WatershedCellDetection', ...)}, and the
+     * simple name is not a class it can find. Comments are left too, and so is an {@code import} line:
+     * {@code import qupath.imagej.tools.IJTools} turned into {@code import IJTools} no longer compiles,
+     * and with its import in place the simple name used in the rest of the script resolves to the class itself.
      */
     static String simplifyQualifiedNames(String fragment, Map<String, String> fqnToSimple) {
         if (fqnToSimple.isEmpty()) return fragment;
         StringBuilder out = new StringBuilder(fragment.length());
-        for (String line : fragment.split("\n", -1)) {
-            if (out.length() > 0) out.append('\n');
-            if (!IMPORT_LINE.matcher(line).lookingAt())
-                for (Map.Entry<String, String> e : fqnToSimple.entrySet())
-                    line = line.replace(e.getKey(), e.getValue());
-            out.append(line);
+        int n = fragment.length();
+        int code = 0;                       // start of the code run not yet written
+        int i = 0;
+        while (i < n) {
+            char c = fragment.charAt(i);
+            boolean lineStart = i == 0 || fragment.charAt(i - 1) == '\n';
+            int skipTo = -1;                // end (exclusive) of a stretch to copy as written
+            if (lineStart && IMPORT_LINE.matcher(fragment).region(i, n).lookingAt()) {
+                skipTo = lineEnd(fragment, i);
+            } else if (c == '/' && i + 1 < n && fragment.charAt(i + 1) == '/') {
+                skipTo = lineEnd(fragment, i);
+            } else if (c == '/' && i + 1 < n && fragment.charAt(i + 1) == '*') {
+                int close = fragment.indexOf("*/", i + 2);
+                skipTo = close < 0 ? n : close + 2;
+            } else if (c == '\'' || c == '"') {
+                skipTo = stringEnd(fragment, i, c);
+            }
+            if (skipTo <= i) { i++; continue; }     // always advance
+            out.append(rewriteCode(fragment.substring(code, i), fqnToSimple));
+            out.append(fragment, i, skipTo);
+            i = code = skipTo;
         }
+        out.append(rewriteCode(fragment.substring(code), fqnToSimple));
         return out.toString();
     }
 
-    private static final Pattern IMPORT_LINE = Pattern.compile("\\s*import\\s");
+    private static String rewriteCode(String code, Map<String, String> fqnToSimple) {
+        for (Map.Entry<String, String> e : fqnToSimple.entrySet()) code = code.replace(e.getKey(), e.getValue());
+        return code;
+    }
+
+    private static int lineEnd(String s, int from) {
+        int nl = s.indexOf('\n', from);
+        return nl < 0 ? s.length() : nl;
+    }
+
+    /** End (exclusive) of the string literal opening at {@code open}: single, double or triple quoted, escapes honoured. */
+    private static int stringEnd(String s, int open, char quote) {
+        int n = s.length();
+        boolean triple = s.startsWith("" + quote + quote + quote, open);
+        int i = open + (triple ? 3 : 1);
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\\') { i += 2; continue; }
+            if (triple ? s.startsWith("" + quote + quote + quote, i) : c == quote) return Math.min(n, i + (triple ? 3 : 1));
+            if (!triple && c == '\n') return i;     // an unclosed one-line string ends with its line
+            i++;
+        }
+        return n;
+    }
+
+    private static final Pattern IMPORT_LINE = Pattern.compile("[ \\t]*import\\s");
 
     private static Map<String, String> collectFqnToSimple(JsonArray sessions) {
         Map<String, String> fqnToSimple = new LinkedHashMap<>();
@@ -754,7 +1065,7 @@ public class QTraceReplayEngine {
      * what the portal's "Scripts executed" shows, and what the Player replays by default.
      */
     public static int certifiedSessionIndex(String qtraceJson) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonObject root = parsed(qtraceJson).root;
         JsonArray sessions = root.has("sessions") && root.get("sessions").isJsonArray()
             ? root.getAsJsonArray("sessions") : new JsonArray();
         for (int i = sessions.size() - 1; i >= 0; i--)
@@ -765,6 +1076,63 @@ public class QTraceReplayEngine {
     /** Whether {@code source} names a record on qtrace.ca (qtc_… or qtb_… ID, or a link) rather than a local .qtrace. */
     public static boolean isCertificateSource(String source) {
         return RecordSource.isRecordId(source) || (source != null && source.startsWith("http"));
+    }
+
+    // ── One parse per loaded record ───────────────────────────────────────────
+
+    /**
+     * A record parsed once. The Player asks the engine a dozen things about the same record
+     * (steps, pre-flight, sessions, preamble…) and a certificate's .qtrace can weigh tens of MB
+     * (every manual annotation carries its geometry): parsing it, and scanning every fragment
+     * for qualified names, at each question kept the load window spinning for half a minute.
+     * Nothing here is ever modified after parsing.
+     */
+    static final class Parsed {
+        final String json;
+        final JsonObject root;
+        private Map<String, String> recordedExtensions;
+        private Map<String, String> fqnToSimple;
+        /** fragment → script as the replay runs it (qualified names simplified, handlers applied). */
+        final Map<String, String> emitted = new java.util.HashMap<>();
+
+        private Parsed(String json) {
+            this.json = json;
+            this.root = JsonParser.parseString(json).getAsJsonObject();
+        }
+
+        private JsonArray sessions() {
+            return root.has("sessions") && root.get("sessions").isJsonArray()
+                ? root.getAsJsonArray("sessions") : new JsonArray();
+        }
+
+        synchronized Map<String, String> recordedExtensions() {
+            if (recordedExtensions == null)
+                recordedExtensions = java.util.Collections.unmodifiableMap(collectRecordedExtensions(sessions()));
+            return recordedExtensions;
+        }
+
+        synchronized Map<String, String> fqnToSimple() {
+            if (fqnToSimple == null)
+                fqnToSimple = java.util.Collections.unmodifiableMap(collectFqnToSimple(sessions()));
+            return fqnToSimple;
+        }
+    }
+
+    private static java.lang.ref.SoftReference<Parsed> lastParsed = new java.lang.ref.SoftReference<>(null);
+
+    /** The record's parse, shared by every call made with this very string (identity, not equality). */
+    static synchronized Parsed parsed(String json) {
+        Parsed p = lastParsed.get();
+        if (p == null || p.json != json) {
+            p = new Parsed(json);
+            lastParsed = new java.lang.ref.SoftReference<>(p);
+        }
+        return p;
+    }
+
+    /** The parsed root of {@code json}; see {@link Parsed}. */
+    static JsonObject parseRoot(String json) {
+        return parsed(json).root;
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -815,9 +1183,19 @@ public class QTraceReplayEngine {
         }
         if (status >= 300) {
             String refusal = RecordSource.refusal(status);
-            throw new IOException(refusal != null ? refusal : "HTTP " + status + " from " + url + ": " + resp.body());
+            throw new StatusException(status, refusal != null ? refusal : "HTTP " + status + " from " + url + ": " + resp.body());
         }
         return resp.body();
+    }
+
+    /** qtrace.ca answered with this status: what it means depends on what was asked. */
+    static final class StatusException extends IOException {
+        final int status;
+
+        StatusException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
     }
 
     private static HttpClient newClient() {
@@ -838,7 +1216,7 @@ public class QTraceReplayEngine {
     ) {}
 
     public static PreflightInfo extractPreflightInfo(String qtraceJson) {
-        JsonObject root = JsonParser.parseString(qtraceJson).getAsJsonObject();
+        JsonObject root = parsed(qtraceJson).root;
         JsonObject image = root.has("image") ? root.getAsJsonObject("image") : new JsonObject();
         JsonArray sessions = root.has("sessions") ? root.getAsJsonArray("sessions") : new JsonArray();
 

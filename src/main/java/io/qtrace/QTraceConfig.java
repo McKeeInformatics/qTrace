@@ -106,6 +106,8 @@ public class QTraceConfig {
     private java.util.List<String> miniPanelTools;
     // Panel: opened when QuPath starts — null = yes (on by default)
     private Boolean showPanelAtStartup;
+    // Capture: recording when QuPath opens - null = yes; false = qTrace opens paused (Settings › Autosave)
+    private Boolean recordAtStartup;
     private Boolean showModuleNewsAtStartup;
     // Settings › Appearance: "dark" (null) | "light" | "auto" (follows QuPath)
     private String  theme;
@@ -126,6 +128,9 @@ public class QTraceConfig {
     private String  networkInstitutionCa;      // qTrace's own copy of the root certificate IT gave
 
     private QTraceConfig() {}
+
+    /** What a fresh install has: every setting at its default, never read from or written to disk. */
+    static QTraceConfig defaults() { return new QTraceConfig(); }
 
     public static QTraceConfig get() {
         if (instance == null) {
@@ -333,6 +338,9 @@ public class QTraceConfig {
     public java.util.List<String> getMiniPanelTools()            { return miniPanelTools; }
     public void    setMiniPanelTools(java.util.List<String> t)   { this.miniPanelTools = t; }
     public boolean isShowPanelAtStartup()                { return showPanelAtStartup == null || showPanelAtStartup; }
+    /** Capture runs as soon as QuPath opens (default), or qTrace opens paused until the record button resumes it. */
+    public boolean isRecordAtStartup()                   { return recordAtStartup == null || recordAtStartup; }
+    public void    setRecordAtStartup(boolean b)         { this.recordAtStartup = b; }
     public void    setShowPanelAtStartup(boolean b)      { this.showPanelAtStartup = b; }
     public String  getTheme()                            { return Theme.Mode.parse(theme).id(); }
     public void    setTheme(String t)                    { this.theme = Theme.Mode.parse(t).id(); }
@@ -416,19 +424,39 @@ public class QTraceConfig {
 
     public void save() {
         try {
-            Files.createDirectories(CONFIG_FILE.getParent());
-            Files.writeString(CONFIG_FILE, GSON.toJson(this));
-        } catch (IOException ignored) {}
+            saveTo(CONFIG_FILE);
+        } catch (IOException e) {
+            System.err.println("[qTrace] settings not saved: " + e.getMessage());
+        }
+    }
+
+    /** Replaced whole or not at all: an interrupted save never leaves a cut file that loses the licence path. */
+    void saveTo(Path file) throws IOException {
+        AtomicFiles.writeString(file, GSON.toJson(this));
     }
 
     private static QTraceConfig load() {
+        return loadFrom(CONFIG_FILE);
+    }
+
+    /**
+     * The settings in {@code file}, or the defaults. A file that can't be read is set aside first
+     * ({@code config.json.unreadable-<date>}): the next save would otherwise write the defaults over it.
+     */
+    static QTraceConfig loadFrom(Path file) {
+        if (!Files.exists(file)) return new QTraceConfig();
         try {
-            if (Files.exists(CONFIG_FILE)) {
-                String json = Files.readString(CONFIG_FILE);
-                QTraceConfig cfg = GSON.fromJson(json, QTraceConfig.class);
-                if (cfg != null) return cfg;
-            }
-        } catch (Exception ignored) {}
+            QTraceConfig cfg = GSON.fromJson(Files.readString(file), QTraceConfig.class);
+            if (cfg != null) return cfg;
+        } catch (Exception unreadable) {
+            // set aside below
+        }
+        try {
+            Path kept = AtomicFiles.setAside(file);
+            System.err.println("[qTrace] " + file + " could not be read: kept as " + kept.getFileName() + ", defaults used");
+        } catch (IOException e) {
+            System.err.println("[qTrace] " + file + " could not be read nor set aside: " + e.getMessage());
+        }
         return new QTraceConfig();
     }
 

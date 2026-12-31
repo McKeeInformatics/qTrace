@@ -56,6 +56,7 @@ import qupath.lib.color.ColorMaps;
 import qupath.lib.images.servers.AffineTransformImageServer;
 import java.awt.geom.AffineTransform;
 import qupath.lib.gui.QuPathGUI;
+import qupath.lib.gui.prefs.PathPrefs;
 import qupath.lib.images.ImageData;
 import qupath.lib.io.GsonTools;
 import qupath.lib.io.PathIO;
@@ -75,10 +76,14 @@ import java.io.*;
 import java.util.Arrays;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.Base64;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -128,8 +133,12 @@ public class ActionLogger implements WorkflowListener {
     private final Map<String, ClassifierRecord> knownClassifiers = new ConcurrentHashMap<>();
     private volatile Thread watcherThread    = null;
     private volatile Thread objClassifierWatcherThread = null;
-    private final Map<String, Long>    objClassifierWarnedAt  = new ConcurrentHashMap<>();
+    /** Reads of object classifier files in progress, by name: a later change to the file re-arms its read. */
+    private final Map<String, Future<?>> objClassifierPending = new ConcurrentHashMap<>();
+    private ExecutorService objClassifierReader;
     private final List<JsonObject>     knownObjectClassifiers = new ArrayList<>();
+    /** The last file read for each object classifier name, to tell a new rule from the same rule saved again. */
+    private final Map<String, byte[]> lastObjectClassifierRaw = new HashMap<>();
 
     private static final java.util.regex.Pattern CLASSIFIER_NAME_PATTERN =
         java.util.regex.Pattern.compile("^\\d{8}-[A-Z0-9]+-\\w+-.*$");
@@ -159,14 +168,22 @@ public class ActionLogger implements WorkflowListener {
     private final List<MeasurementMapRecord>   measurementMapRecords       = new ArrayList<>();
 
     // Display settings provenance ────────────────────────────────────────────
-    // "Brightness & contrast" (View > Brightness/contrast) is also a pure live-display
-    // action with no workflow entry — watched the same way as Measurement maps — but unlike
-    // it, every field here has a public ImageDisplay/QuPathViewer scripting equivalent, so
-    // QTraceReplayEngine turns each captured record into a real replay step (see
-    // DisplaySettingsRecord's javadoc).
-    private volatile Thread                    displaySettingsWatcherThread = null;
-    private volatile boolean                   displaySettingsHooked        = false;
+    // A pure live-display action with no workflow entry, whatever makes it: Brightness &
+    // contrast, the 1-9 keys, Auto, a script. QuPath saves an image's display into its
+    // ImageData at each change: that property, the gamma preference and the grayscale/invert
+    // switches are listened to, and DisplayCapture turns the events into records (a slider
+    // drag is one). Every field has a public ImageDisplay scripting equivalent, so
+    // QTraceReplayEngine turns each record into a real replay step.
     private final List<DisplaySettingsRecord>  displaySettingsRecords       = new ArrayList<>();
+    private volatile ImageData<BufferedImage>  displayWatched               = null;
+    private volatile DisplayCapture            displayCapture               = null;
+    private final List<qupath.lib.display.ImageDisplay> displaysHooked      = new ArrayList<>();
+    private Instant                            lastMissedDisplayChange      = null;
+    private final java.beans.PropertyChangeListener displayPropertyListener = evt -> {
+        if (DISPLAY_PROPERTY.equals(evt.getPropertyName())) onFx(this::displayChanged);
+    };
+    // A script or the replay may flip these off the JavaFX thread: the capture runs on it, always.
+    private final javafx.beans.value.ChangeListener<Object> displaySwitchListener = (v, o, n) -> onFx(this::displayChanged);
 
     // ── Class list (Annotations tab > class panel) — see ClassListRecord ──────────
     private final List<ClassListRecord>        classListRecords             = new ArrayList<>();
@@ -205,6 +222,9 @@ public class ActionLogger implements WorkflowListener {
     // — see the comment there for why annotationStepIndex alone isn't reliable during a fast
     // drag (many CHANGE_OTHER events per second, e.g. moving a rectangle/ellipse).
     private final Map<String, Integer> manualAnnotationLatestIndex = new HashMap<>();
+    // Annotations edited after a later step used them: suffix -> the earlier steps kept in force (the creation, and any edit
+    // a step used), so the replay creates the object before what runs on it. Cleared with the capture.
+    private final Map<String, List<Integer>> keptAnnotationSteps = new HashMap<>();
     private static final java.util.regex.Pattern OBJ_VAR_SUFFIX =
         java.util.regex.Pattern.compile("_obj_([0-9a-f]{8})");
     // Debounce for manual annotation geometry edits: a click-drag move/resize fires one
@@ -409,6 +429,19 @@ public class ActionLogger implements WorkflowListener {
     public boolean isCapturePaused() { return pauses.isPaused(); }
 
     /**
+     * QuPath is starting: capture runs (Settings › Autosave, "Start recording automatically",
+     * on by default) or qTrace opens paused - the same declared pause as one made by hand, which
+     * every session opened meanwhile declares, until the record button resumes it.
+     */
+    public void applyStartupSetting(boolean recordAtStartup) {
+        if (recordAtStartup || pauses.isPaused()) return;
+        pauses.pause(Instant.now());
+        ActivityLog.add("Capture paused at startup (Settings › Autosave: start recording automatically is off) - click the record button to resume.");
+        CaptureEvents.captured(CaptureEvents.PAUSE, "Capture paused at startup", null);
+        if (panel != null) panel.setRecordingActive(false);
+    }
+
+    /**
      * Pauses capture (nothing done meanwhile is recorded; it is counted and the record declares
      * the pause) or resumes it. FX thread.
      */
@@ -580,12 +613,16 @@ public class ActionLogger implements WorkflowListener {
         // steps added after qTrace opened.
         List<WorkflowStep> existing = imageData.getHistoryWorkflow().getSteps();
         history = new ActionHistory();
+        // A "Run for project" left its step and what the script did: this session's work, not a prior contributor's.
+        JsonObject[] runOf = projectRunSteps(existing);
+        int runSteps = 0;
         for (int i = 0; i < existing.size(); i++) {
-            JsonObject json = serializeStep(existing.get(i), i, true);   // pre-tracking: prior contributor
+            JsonObject json = serializeStep(existing.get(i), i, runOf[i] == null);   // pre-tracking: prior contributor
+            if (runOf[i] != null) { decorateRunStep(json, existing.get(i), runOf[i]); runSteps++; }
             history.hold(history.standalone(), json);                    // done before: QuPath cannot undo it
             capturedSteps.add(json);
         }
-        preExistingStepCount = existing.size();
+        preExistingStepCount = existing.size() - runSteps;
         undoFollowed = true;
         followUndo(false); // what QuPath's stack holds now is the image as found, no action's
 
@@ -620,7 +657,7 @@ public class ActionLogger implements WorkflowListener {
             snapshotAlignment();
             startAlignmentWatcher();
             startMeasurementMapWatcher();
-            startDisplaySettingsWatcher();
+            startDisplaySettingsWatcher(imageData);
             startClassListWatcher();
         }
 
@@ -646,7 +683,6 @@ public class ActionLogger implements WorkflowListener {
         measurementMapHooked = false;
         measurementMapRecords.clear();
         stopDisplaySettingsWatcher();
-        displaySettingsHooked = false;
         displaySettingsRecords.clear();
         stopClassListWatcher();
         classListRecords.clear();
@@ -654,7 +690,7 @@ public class ActionLogger implements WorkflowListener {
         stopObjectClassifierWatcher();
         knownClassifiers.clear();
         knownObjectClassifiers.clear();
-        objClassifierWarnedAt.clear();
+        lastObjectClassifierRaw.clear();
         cellIntensityRecords.clear();
         knownImportedFiles.clear();
         importCounter = 0;
@@ -680,6 +716,7 @@ public class ActionLogger implements WorkflowListener {
         annotationAdded.clear();
         annotationStepIndex.clear();
         manualAnnotationLatestIndex.clear();
+        keptAnnotationSteps.clear();
         annotationMoveDebouncePending.clear();
         annotationMoveLastEventTime.clear();
         snapshotAnnotationIds.clear();
@@ -741,11 +778,22 @@ public class ActionLogger implements WorkflowListener {
             String kind = CaptureEvents.kindOfStep(step.getName());
             long action = captureAction();
             if (!CaptureEvents.ANNOTATION.equals(kind)) history.command(action);
+            // Asked before the step joins the capture: did the session have work of its own?
+            boolean firstOpen = FirstOpenStep.is(step.getName(), hasNewSteps(), System.currentTimeMillis() - attachTime);
             history.hold(action, json);
             capturedSteps.add(json);
-            changes.bump();
-            ActivityLog.add("Step " + (i + 1) + " captured: " + step.getName());
-            CaptureEvents.captured(kind, step.getName(), json, action); // whole: a view may make a workflow of it
+            if (firstOpen) {
+                // QuPath's own step as the image opens: in the trace, not the analyst's work.
+                json.addProperty("first_open", true);
+                preExistingStepCount++;
+            } else {
+                changes.bump();
+            }
+            // A step that runs an object classifier is listed under its name; the recorded command stays QuPath's.
+            String title = ObjectClassifierContent.stepTitle(step.getName(),
+                step instanceof ScriptableWorkflowStep ss ? ss.getScript() : null);
+            ActivityLog.add("Step " + (i + 1) + " captured: " + title);
+            CaptureEvents.captured(kind, title, json, action); // whole: a view may make a workflow of it
             if (step instanceof ScriptableWorkflowStep s) {
                 detectClassifierFromScript(s.getScript());
                 detectCellIntensityFromScript(s.getScript());
@@ -813,6 +861,89 @@ public class ActionLogger implements WorkflowListener {
                 byGeometry ? wkts.get(i) : null));
         }
         return out;
+    }
+
+    // ── Run for project (ProjectRun) ─────────────────────────────────────────
+
+    /**
+     * For each step of {@code history}: the run it belongs to (its {@code batch} object, plus the marker's
+     * facts under private keys), or null. A run's step and the steps its script added after it belong to it.
+     */
+    private static JsonObject[] projectRunSteps(List<WorkflowStep> history) {
+        JsonObject[] of = new JsonObject[history.size()];
+        for (int i = 0; i < history.size(); i++) {
+            var marker = ProjectRun.Marker.of(history.get(i));
+            if (marker.isEmpty()) continue;
+            ProjectRun.Marker m = marker.get();
+            JsonObject batch = new JsonObject();
+            batch.addProperty("run_id", m.runId());
+            if (m.project() != null) batch.addProperty("project", m.project());
+            batch.addProperty("position", m.position());
+            batch.addProperty("size", m.size());
+            int last = Math.min(history.size() - 1, i + m.steps());
+            for (int j = i; j <= last; j++) {
+                JsonObject facts = new JsonObject();
+                facts.add("batch", batch);
+                facts.addProperty("marker", j == i);
+                Instant at = j == i ? m.started() : m.finished();
+                if (at != null) facts.addProperty("timestamp", at.toString());
+                if (j == i) {
+                    Long ms = durationMs(m.started(), m.finished());
+                    if (ms != null) facts.addProperty("duration_ms", ms);
+                    if (m.status() == ProjectRun.Status.FAILED) {
+                        facts.addProperty("status", "failed");
+                        if (m.error() != null) facts.addProperty("error", m.error());
+                    }
+                }
+                of[j] = facts;
+            }
+            i = last;
+        }
+        return of;
+    }
+
+    /** A run's step as the trace keeps it: the run's time, its {@code batch}, its outcome; its facts said once. */
+    private void decorateRunStep(JsonObject json, WorkflowStep step, JsonObject facts) {
+        json.add("batch", facts.get("batch").deepCopy());
+        if (facts.has("timestamp")) json.add("timestamp", facts.get("timestamp"));
+        if (facts.has("duration_ms")) json.add("duration_ms", facts.get("duration_ms"));
+        if (facts.has("status")) json.add("status", facts.get("status"));
+        if (facts.has("error")) json.add("error", facts.get("error"));
+        if (facts.get("marker").getAsBoolean() && json.has("parameters")) {
+            JsonObject params = json.getAsJsonObject("parameters");
+            for (String k : new ArrayList<>(params.keySet())) if (ProjectRun.Marker.isFact(k)) params.remove(k);
+        }
+    }
+
+    /**
+     * Steps of a "Run for project" that an earlier session of this image's .qtrace already lists (stamped or
+     * not) are inherited history from then on, as any step recorded before: the run is not this session's again.
+     */
+    public void inheritRecordedRuns(JsonObject qtraceRoot) {
+        if (qtraceRoot == null) return;
+        Set<String> recorded = new HashSet<>();
+        for (JsonObject session : ReplaySkip.sessions(qtraceRoot))
+            for (JsonObject step : ReplaySkip.steps(session)) {
+                String id = runIdOf(step);
+                if (id != null) recorded.add(id);
+            }
+        if (recorded.isEmpty()) return;
+        int changed = 0;
+        for (JsonObject step : capturedSteps) {
+            String id = runIdOf(step);
+            if (id == null || !recorded.contains(id) || step.has("pre_tracking")) continue;
+            step.addProperty("pre_tracking", true);
+            changed++;
+        }
+        if (changed == 0) return;
+        preExistingStepCount += changed;
+        if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
+    }
+
+    private static String runIdOf(JsonObject step) {
+        if (step == null || !step.has("batch") || !step.get("batch").isJsonObject()) return null;
+        JsonObject b = step.getAsJsonObject("batch");
+        return b.has("run_id") && !b.get("run_id").isJsonNull() ? b.get("run_id").getAsString() : null;
     }
 
     // ── Serialization ────────────────────────────────────────────────────────
@@ -919,6 +1050,42 @@ public class ActionLogger implements WorkflowListener {
                "def _obj_" + varSuffix + " = qupath.lib.io.GsonTools.getInstance(false)" +
                    ".fromJson(new String(_b_" + varSuffix + ", \"UTF-8\"), qupath.lib.objects.PathObject)\n" +
                "if (_obj_" + varSuffix + " != null) addObject(_obj_" + varSuffix + ")";
+    }
+
+    /**
+     * The fragment for an annotation edited after a step used it: the object already exists at that point of the
+     * replay (its creation step stays in force), so this replaces it by ID with the settled geometry instead of
+     * adding a second object with the same ID. Children (the detections inside) are kept and re-attached.
+     */
+    private String buildAnnotationEditFragment(UUID uuid, PathObject obj) {
+        String varSuffix = uuid.toString().replace("-", "").substring(0, 8);
+        String roiName   = (obj.getROI() != null) ? obj.getROI().getRoiName() : "Object";
+        String b64       = Base64.getEncoder().encodeToString(
+                               GsonTools.getInstance(false).toJson(obj).getBytes(StandardCharsets.UTF_8));
+        return "// Replay manual annotation edit: " + roiName + "\n" +
+               "def _b_"   + varSuffix + " = java.util.Base64.getDecoder().decode(\"" + b64 + "\")\n" +
+               "def _obj_" + varSuffix + " = qupath.lib.io.GsonTools.getInstance(false)" +
+                   ".fromJson(new String(_b_" + varSuffix + ", \"UTF-8\"), qupath.lib.objects.PathObject)\n" +
+               "if (_obj_" + varSuffix + " != null) {\n" +
+               "  def _old_" + varSuffix + " = getAnnotationObjects().find { it.getID() == _obj_" + varSuffix + ".getID() }\n" +
+               "  if (_old_" + varSuffix + " != null) removeObject(_old_" + varSuffix + ", true)\n" +
+               "  addObject(_obj_" + varSuffix + ")\n" +
+               "}";
+    }
+
+    /**
+     * Whether a step in force, captured after the step at {@code idx}, names the object ({@code suffix}: the 8 hex
+     * characters of its ID, which a selection carries in full). The steps of the object itself do not count.
+     */
+    private boolean usedSince(int idx, String suffix) {
+        for (int i = idx + 1; i < capturedSteps.size(); i++) {
+            JsonObject st = capturedSteps.get(i);
+            if (!QTraceExporter.inForce(st) || !st.has("script_fragment") || st.get("script_fragment").isJsonNull()) continue;
+            String frag = st.get("script_fragment").getAsString();
+            if (frag.contains("_obj_" + suffix)) continue;
+            if (frag.contains(suffix)) return true;
+        }
+        return false;
     }
 
     // ── Debounced entry point for all manual annotation capture ────────────────
@@ -1033,13 +1200,25 @@ public class ActionLogger implements WorkflowListener {
         Integer idx = annotationStepIndex.get(uuid);
         if (idx == null) return;
         try {
-            String newFrag  = buildAnnotationFragment(uuid, obj);
+            // A step captured since used this annotation: its creation stays in force, so the replay has the
+            // object when that step runs, and this edit becomes a later step that replaces it by ID.
+            String suffix = uuid.toString().replace("-", "").substring(0, 8);
+            boolean used = usedSince(idx, suffix);
+            boolean editForm = used || !keptAnnotationSteps.getOrDefault(suffix, List.of()).isEmpty();
+            // The step on record is either the plain creation or an edit that replaces it by ID, and an annotation a
+            // step used but never touched is still on its plain creation: "nothing changed" is the annotation matching
+            // whichever of the two forms is on record, or every event (and the Stamp's refresh) would add a step.
+            String plainFrag = buildAnnotationFragment(uuid, obj);
+            String editFrag  = buildAnnotationEditFragment(uuid, obj);
             JsonObject existing = capturedSteps.get(idx);
             String oldFrag  = existing.has("script_fragment")
                 ? existing.get("script_fragment").getAsString() : null;
-            if (newFrag.equals(oldFrag)) return; // nothing changed
+            String recorded = AnnotationFragments.withoutLock(oldFrag);
+            if (AnnotationFragments.withoutLock(plainFrag).equals(recorded) || AnnotationFragments.withoutLock(editFrag).equals(recorded)) return; // nothing changed
+            String newFrag = editForm ? editFrag : plainFrag;
 
-            retireStep(idx);
+            if (used) keptAnnotationSteps.computeIfAbsent(suffix, k -> new ArrayList<>()).add(idx);
+            else retireStep(idx);
             String roiName = (obj.getROI() != null) ? obj.getROI().getRoiName() : "Object";
             var step = new DefaultScriptableWorkflowStep("Manual annotation: " + roiName, newFrag);
             currentImageData.getHistoryWorkflow().addStep(step);
@@ -1058,11 +1237,28 @@ public class ActionLogger implements WorkflowListener {
         if (snapshotAnnotationIds.contains(uuid)) return;
         Integer idx = annotationStepIndex.remove(uuid);
         if (idx == null) return;
-        retireStep(idx);
+        String suffix = uuid.toString().replace("-", "").substring(0, 8);
+        List<Integer> kept = List.copyOf(keptAnnotationSteps.getOrDefault(suffix, List.of()));
         long action = history.beyondDrawing(); // a deletion is not part of a drawing still debouncing
+        if (!kept.isEmpty() || usedSince(idx, suffix)) {
+            // A step used it (a cell detection run inside it, then the scaffold deleted, its cells kept): its
+            // creation stays in the record, or the replay has nothing for that step to run on. The deletion
+            // replays as QuPath recorded it ("Delete selected objects").
+            history.supersede(action,
+                () -> { annotationStepIndex.put(uuid, idx); refreshManualAnnotationCount(); },
+                () -> { annotationStepIndex.remove(uuid); refreshManualAnnotationCount(); });
+            ActivityLog.add("Annotation deleted: " + roiName + " (kept in the meta-script: a step used it)");
+            CaptureEvents.captured(CaptureEvents.ANNOTATION, "Annotation deleted: " + roiName, null, action);
+            refreshManualAnnotationCount();
+            if (panel != null) panel.updateStepCount(getStepCount(), preExistingStepCount, manualAnnotationCount);
+            return;
+        }
+        retireStep(idx);
+        // The steps kept in force for a step that used it go with it
+        kept.forEach(this::retireStep);
         history.supersede(action,
-            () -> { unretireStep(idx); annotationStepIndex.put(uuid, idx); refreshManualAnnotationCount(); },
-            () -> { retireStep(idx); annotationStepIndex.remove(uuid); refreshManualAnnotationCount(); });
+            () -> { unretireStep(idx); kept.forEach(this::unretireStep); annotationStepIndex.put(uuid, idx); refreshManualAnnotationCount(); },
+            () -> { retireStep(idx); kept.forEach(this::retireStep); annotationStepIndex.remove(uuid); refreshManualAnnotationCount(); });
         ActivityLog.add("Annotation deleted: " + roiName + " (removed from meta-script)");
         CaptureEvents.captured(CaptureEvents.ANNOTATION, "Annotation deleted: " + roiName, null, action);
         refreshManualAnnotationCount();
@@ -1119,6 +1315,8 @@ public class ActionLogger implements WorkflowListener {
         String suffix = m.group(1);
         Integer prevIdx = manualAnnotationLatestIndex.put(suffix, newIdx);
         if (prevIdx == null) return;
+        List<Integer> kept = keptAnnotationSteps.get(suffix);
+        if (kept != null && kept.contains(prevIdx)) return; // a later step used it: it stays in force
         // Same object, new fragment: it stays out of the replay if its author took it out.
         ReplaySkip.copy(capturedSteps.get(prevIdx), json);
         retireStep(prevIdx);
@@ -1486,6 +1684,37 @@ public class ActionLogger implements WorkflowListener {
      * fire OTHER_STRUCTURE_CHANGE (e.g. setting name, description, color via panel).
      */
     /**
+     * Full reset: a plain {@link #resetCapture()} plus everything it leaves behind, so the past
+     * cannot come back. QuPath's own history workflow of the image (what {@link #attach} re-imports
+     * as "prior contributor" steps) is emptied, and so is the classifier, import, class-list,
+     * display and measurement-map memory, the pending corrections and the replay origin.
+     */
+    public void fullReset() {
+        if (currentImageData == null) return;
+        var history = currentImageData.getHistoryWorkflow();
+        history.removeWorkflowListener(this); // emptying it is not something the user did
+        history.clear();
+        history.addWorkflowListener(this);
+
+        knownClassifiers.clear();
+        knownObjectClassifiers.clear();
+        lastObjectClassifierRaw.clear();
+        knownImportedFiles.clear();
+        importCounter = 0;
+        measurementMapRecords.clear();
+        displaySettingsRecords.clear();
+        classListRecords.clear();
+        manualDetectionCorrections.clear();
+        pendingRemovedDetections.clear();
+        pendingAddedDetections.clear();
+        manualAnnotationCorrections.clear();
+        pendingRemovedAnnotations.clear();
+        replayedFrom    = null;
+        replayStepIndex = null;
+        resetCapture();
+    }
+
+    /**
      * Clears all captured history and restarts tracking from the current workflow
      * position. All annotations currently in the hierarchy become "pre-existing"
      * (they will not be re-captured as new). The classifier watcher keeps running.
@@ -1500,6 +1729,7 @@ public class ActionLogger implements WorkflowListener {
         annotationAdded.clear();
         annotationStepIndex.clear();
         manualAnnotationLatestIndex.clear();
+        keptAnnotationSteps.clear();
         annotationMoveDebouncePending.clear();
         annotationMoveLastEventTime.clear();
         deletedFragments.clear();
@@ -1573,6 +1803,7 @@ public class ActionLogger implements WorkflowListener {
         annotationStepIndex.clear();
         annotationStepIndex.putAll(s.annotationStepIndex);
         manualAnnotationLatestIndex.clear();
+        keptAnnotationSteps.clear();
         manualAnnotationLatestIndex.putAll(s.manualAnnotationLatestIndex);
         snapshotAnnotationIds.clear();
         snapshotAnnotationIds.addAll(s.snapshotAnnotationIds);
@@ -1591,6 +1822,7 @@ public class ActionLogger implements WorkflowListener {
         knownClassifiers.clear();
         knownClassifiers.putAll(s.knownClassifiers);
         knownObjectClassifiers.clear();
+        lastObjectClassifierRaw.clear();
         knownObjectClassifiers.addAll(s.knownObjectClassifiers);
         knownImportedFiles.clear();
         knownImportedFiles.putAll(s.knownImportedFiles);
@@ -1968,11 +2200,6 @@ public class ActionLogger implements WorkflowListener {
         }
     }
 
-    // ── Brightness & contrast hook ───────────────────────────────────────────
-    // Unlike Measurement maps, ImageDisplay is a proper public API object already holding
-    // the live state (channels, min/max, colors, gamma) — no scene-graph scraping needed.
-    // Only the dialog's Stage is polled, purely to know *when* to take the snapshot (on close).
-
     // ── Class list ───────────────────────────────────────────────────────────────
 
     public List<ClassListRecord> getClassListRecords() {
@@ -2040,106 +2267,143 @@ public class ActionLogger implements WorkflowListener {
         return Collections.unmodifiableList(displaySettingsRecords);
     }
 
-    private void startDisplaySettingsWatcher() {
-        if (displaySettingsWatcherThread != null && displaySettingsWatcherThread.isAlive()) return;
-        displaySettingsWatcherThread = new Thread(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
-                try {
-                    Thread.sleep(500);
-                    Platform.runLater(this::scanForDisplaySettingsWindow);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+    /** The key QuPath saves an image's display under in its ImageData ({@code ImageDisplay}'s class name). */
+    static final String DISPLAY_PROPERTY = "qupath.lib.display.ImageDisplay";
+
+    /** Listens to the recorded image's display from now on; what it shows once opened is the baseline. */
+    private void startDisplaySettingsWatcher(ImageData<BufferedImage> imageData) {
+        stopDisplaySettingsWatcher();
+        DisplayCapture capture = new DisplayCapture(displaySettingsRecords);
+        displayCapture = capture;
+        displayWatched = imageData;
+        imageData.addPropertyChangeListener(displayPropertyListener);
+        // After QuPath has set the viewer's display for this image (its own saved one, or the
+        // previous image's carried over by "Apply to similar images"): not something the user did.
+        Platform.runLater(() -> {
+            if (displayWatched != imageData) return;
+            PathPrefs.viewerGammaProperty().addListener(displaySwitchListener);
+            for (var v : qupath.getAllViewers()) {
+                var d = v.getImageDisplay();
+                if (d == null) continue;
+                d.useGrayscaleLutProperty().addListener(displaySwitchListener);
+                d.useInvertedBackgroundProperty().addListener(displaySwitchListener);
+                displaysHooked.add(d);
             }
-        }, "qtrace-displaysettings-watcher");
-        displaySettingsWatcherThread.setDaemon(true);
-        displaySettingsWatcherThread.start();
+            capture.baseline(readDisplaySettings(imageData));
+        });
     }
 
     private void stopDisplaySettingsWatcher() {
-        if (displaySettingsWatcherThread != null) {
-            displaySettingsWatcherThread.interrupt();
-            displaySettingsWatcherThread = null;
-        }
-    }
-
-    /** Polls for QuPath's built-in "Brightness & contrast" dialog Stage; snapshots {@link #snapshotDisplaySettingsState} on close. */
-    private void scanForDisplaySettingsWindow() {
-        try {
-            boolean stillOpen = Window.getWindows().stream()
-                .filter(w -> w instanceof Stage)
-                .map(w -> (Stage) w)
-                .anyMatch(s -> s.isShowing() && isDisplaySettingsTitle(s.getTitle()));
-            if (stillOpen) {
-                // What the display was when the dialog opened: closing it untouched records nothing.
-                if (!displaySettingsHooked) displayAtDialogOpen = onFxOrNull(this::readDisplaySettings);
-                displaySettingsHooked = true;
-            } else if (displaySettingsHooked) {
-                snapshotDisplaySettingsState("Dialog closed");
-                displaySettingsHooked = false;
+        ImageData<BufferedImage> watched = displayWatched;
+        if (watched != null) watched.removePropertyChangeListener(displayPropertyListener);
+        displayWatched = null;
+        displayCapture = null;
+        lastMissedDisplayChange = null;
+        if (qupath == null) return;
+        Platform.runLater(() -> {
+            PathPrefs.viewerGammaProperty().removeListener(displaySwitchListener);
+            for (var d : displaysHooked) {
+                d.useGrayscaleLutProperty().removeListener(displaySwitchListener);
+                d.useInvertedBackgroundProperty().removeListener(displaySwitchListener);
             }
-        } catch (Exception e) {
-            ActivityLog.add("[DisplaySettings] WARNING: watcher error — " + e.getMessage());
-            displaySettingsHooked = false;
-        }
+            displaysHooked.clear();
+        });
     }
 
-    private static boolean isDisplaySettingsTitle(String title) {
-        if (title == null) return false;
-        String t = title.toLowerCase();
-        return t.contains("brightness") && t.contains("contrast");
-    }
-
-    private volatile DisplaySettingsRecord displayAtDialogOpen;
+    /** The recorded image's display just changed. FX thread. */
+    /** True while a display is put on the image as found, not as this person's change. */
+    private boolean displayAsFound;
 
     /**
-     * Records the viewer's display as it is now — unless it is what it was when the dialog
-     * opened: looking at Brightness & contrast without touching it is not something to replay.
+     * Puts a display on the image that is not this person's change: what the image shows as it
+     * opens (the Views module applying a chosen or followed view). Nothing is recorded; the display
+     * becomes the baseline later changes are compared with. FX thread.
      */
-    private void snapshotDisplaySettingsState(String reason) {
+    public void applyDisplayAsFound(Runnable apply) {
+        displayAsFound = true;
         try {
-            DisplaySettingsRecord record = readDisplaySettings();
-            if (record == null) return;
-            DisplaySettingsRecord atOpen = displayAtDialogOpen;
-            displayAtDialogOpen = null;
-            if (record.sameSettings(atOpen)) {
-                ActivityLog.add("[DisplaySettings] " + reason + " — nothing changed, not recorded");
+            apply.run();
+        } finally {
+            displayAsFound = false;
+        }
+        ImageData<BufferedImage> image = displayWatched;
+        DisplayCapture capture = displayCapture;
+        DisplaySettingsRecord now = image != null && capture != null ? readDisplaySettings(image) : null;
+        if (now != null) capture.baseline(now);
+    }
+
+    private void displayChanged() {
+        ImageData<BufferedImage> image = displayWatched;
+        DisplayCapture capture = displayCapture;
+        if (image == null || capture == null || displayAsFound) return;
+        try {
+            DisplaySettingsRecord now = readDisplaySettings(image);
+            if (now == null) return; // no viewer shows it
+            if (pauses.isPaused()) {
+                // A drag is one missed change, not hundreds.
+                if (lastMissedDisplayChange == null
+                        || Duration.between(lastMissedDisplayChange, now.timestamp).compareTo(DisplayCapture.BURST) >= 0)
+                    pauses.missedChange("display settings", 1);
+                lastMissedDisplayChange = now.timestamp;
+                capture.baseline(now);
                 return;
             }
-            if (pauses.isPaused()) { pauses.missedChange("display settings", 1); return; }
-            displaySettingsRecords.add(record);
-            notifyChanged();
-            ActivityLog.add("[DisplaySettings] " + reason + " — " + record.channels.size()
-                + " channel(s), gamma " + record.gamma);
-            CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + record.channels.size()
-                + " channel(s), gamma " + record.gamma, null, history.standalone());
+            switch (capture.changed(now)) {
+                case ADDED -> {
+                    notifyChanged();
+                    ActivityLog.add("[DisplaySettings] Changed - " + now.channels.size()
+                        + " channel(s), gamma " + now.gamma);
+                    CaptureEvents.captured(CaptureEvents.DISPLAY, "Display settings: " + now.channels.size()
+                        + " channel(s), gamma " + now.gamma, null, history.standalone());
+                }
+                case UPDATED -> notifyChanged();
+                case REMOVED -> {
+                    notifyChanged();
+                    ActivityLog.add("[DisplaySettings] Back to where it was - not recorded");
+                }
+                case NONE -> { }
+            }
         } catch (Exception e) {
             ActivityLog.add("[DisplaySettings] WARNING: could not capture state — " + e.getMessage());
         }
     }
 
-    /** The current viewer's live {@code ImageDisplay} state, or null (no viewer, no channel). */
-    private DisplaySettingsRecord readDisplaySettings() {
-        var viewer = qupath.getViewer();
-        if (viewer == null) return null;
-        var display = viewer.getImageDisplay();
-        if (display == null) return null;
-
-        List<DisplaySettingsRecord.ChannelSetting> channels = new ArrayList<>();
-        var selected = display.selectedChannels();
-        for (var ci : display.availableChannels()) {
-            channels.add(new DisplaySettingsRecord.ChannelSetting(
-                ci.getName(), ci.getColor(), ci.getMinDisplay(), ci.getMaxDisplay(),
-                selected.contains(ci)));
-        }
-        if (channels.isEmpty()) return null; // dialog opened but no channels available (e.g. no image)
-        return new DisplaySettingsRecord(channels, viewer.getGamma(), display.useGrayscaleLuts(),
-            display.useInvertedBackground(), Instant.now());
+    /** The display of the image being recorded: as a viewer shows it now, else as it last showed it; null if unknown. */
+    public DisplaySettingsRecord currentDisplaySettings() {
+        ImageData<BufferedImage> image = currentImageData;
+        // The viewers are read on the JavaFX thread only; elsewhere, what the capture last saw.
+        DisplaySettingsRecord shown = image != null && Platform.isFxApplicationThread() ? readDisplaySettings(image) : null;
+        if (shown != null) return shown;
+        // Another image is already in the viewer (a session committed on switching images):
+        // what this one showed last, as the capture knows it.
+        DisplayCapture capture = displayCapture;
+        return capture != null ? capture.current() : null;
     }
 
-    /** A read that may fail (no viewer yet): null then. The watcher already polls on the FX thread. */
-    private static <T> T onFxOrNull(java.util.function.Supplier<T> read) {
-        try { return read.get(); } catch (Exception e) { return null; }
+    /** {@code imageData}'s display as the viewer showing it has it, or null (no viewer, no channel). */
+    private DisplaySettingsRecord readDisplaySettings(ImageData<BufferedImage> imageData) {
+        if (qupath == null || imageData == null) return null;
+        for (var viewer : qupath.getAllViewers()) {
+            if (viewer.getImageData() != imageData) continue;
+            var display = viewer.getImageDisplay();
+            if (display == null) return null;
+            List<DisplaySettingsRecord.ChannelSetting> channels = new ArrayList<>();
+            var selected = display.selectedChannels();
+            for (var ci : display.availableChannels()) {
+                channels.add(new DisplaySettingsRecord.ChannelSetting(
+                    ci.getName(), ci.getColor(), ci.getMinDisplay(), ci.getMaxDisplay(),
+                    selected.contains(ci)));
+            }
+            if (channels.isEmpty()) return null;
+            return new DisplaySettingsRecord(channels, viewer.getGamma(), display.useGrayscaleLuts(),
+                display.useInvertedBackground(), Instant.now());
+        }
+        return null;
+    }
+
+    /** Runs on the FX thread: QuPath saves the display from a script's thread too. */
+    private static void onFx(Runnable r) {
+        if (Platform.isFxApplicationThread()) r.run(); else Platform.runLater(r);
     }
 
     // ── Warpy button hook (v0.5.21) ───────────────────────────────────────────
@@ -2475,6 +2739,25 @@ public class ActionLogger implements WorkflowListener {
      * JSON file in the project's pixel_classifiers directory.
      * Covers the "Load pixel classifier" dialog workflow (no file-write event fires).
      */
+    private static final java.util.regex.Pattern QUOTED = java.util.regex.Pattern.compile("([\"'])([^\"'\r\n]{1,80})\\1");
+
+    /**
+     * The quoted strings of a script that can be a classifier's file name, in order, once each. Groovy quotes
+     * them with ' or ". Only plain file-name-like candidates: no path separators, no unresolved interpolation
+     * (${...}), no character invalid in a file name on Windows/macOS/Linux (colon, wildcards, control chars) -
+     * such a candidate cannot be a classifier and would throw InvalidPathException out of Path.resolve().
+     */
+    static List<String> quotedNames(String script) {
+        List<String> out = new ArrayList<>();
+        if (script == null) return out;
+        java.util.regex.Matcher m = QUOTED.matcher(script);
+        while (m.find()) {
+            String candidate = m.group(2);
+            if (candidate.matches("[A-Za-z0-9 _.\\-]{1,80}") && !out.contains(candidate)) out.add(candidate);
+        }
+        return out;
+    }
+
     private void detectClassifierFromScript(String script) {
         if (script == null || script.isBlank() || qupath == null) return;
         var project = qupath.getProject();
@@ -2484,18 +2767,7 @@ public class ActionLogger implements WorkflowListener {
             .resolve("classifiers").resolve("pixel_classifiers");
         if (!Files.exists(classifierDir)) return;
 
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("\"([^\"\r\n]{1,80})\"")
-            .matcher(script);
-        while (m.find()) {
-            String candidate = m.group(1);
-            // Only consider plain file-name-like candidates: reject path separators,
-            // unresolved interpolation (${...} left over from println-style source lines),
-            // and any character that is invalid in a file name on Windows/macOS/Linux
-            // (colon, quotes, wildcards, control chars, etc.) — such candidates cannot be
-            // a real classifier file name and would otherwise throw InvalidPathException
-            // out of Path.resolve(), crashing image load.
-            if (!candidate.matches("[A-Za-z0-9 _.\\-]{1,80}")) continue;
+        for (String candidate : quotedNames(script)) {
             Path classifierFile;
             try {
                 classifierFile = classifierDir.resolve(candidate + ".json");
@@ -2536,6 +2808,7 @@ public class ActionLogger implements WorkflowListener {
                 meta.advancedParams(),
                 List.of(), ""
             );
+            record.loadedOnly = true;
             knownClassifiers.put(name, record);
             notifyChanged();
 
@@ -2649,10 +2922,7 @@ public class ActionLogger implements WorkflowListener {
                         if (ev.kind() == StandardWatchEventKinds.OVERFLOW) continue;
                         @SuppressWarnings("unchecked")
                         Path changed = watchDir.resolve(((WatchEvent<Path>) ev).context());
-                        if (changed.toString().endsWith(".json")) {
-                            Thread.sleep(300);
-                            Platform.runLater(() -> onObjectClassifierSaved(changed));
-                        }
+                        if (changed.toString().endsWith(".json")) scheduleObjectClassifierRead(changed);
                     }
                     if (!key.reset()) break;
                 }
@@ -2671,31 +2941,123 @@ public class ActionLogger implements WorkflowListener {
             objClassifierWatcherThread.interrupt();
             objClassifierWatcherThread = null;
         }
+        objClassifierPending.values().forEach(f -> f.cancel(true));
+        objClassifierPending.clear();
     }
 
-    private void onObjectClassifierSaved(Path classifierFile) {
+    /**
+     * QuPath writes a classifier straight into its file, so a big model can be half on disk when the folder watcher
+     * fires. The file is read only once it has stopped changing and is one complete JSON object; a later change to the
+     * same file cancels the read in progress and starts it again.
+     */
+    private void scheduleObjectClassifierRead(Path file) {
+        String name = file.getFileName().toString().replaceAll("\\.json$", "");
+        synchronized (objClassifierPending) {
+            if (objClassifierReader == null) objClassifierReader = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "qtrace-object-classifier-reader");
+                t.setDaemon(true);
+                return t;
+            });
+            Future<?> previous = objClassifierPending.get(name);
+            if (previous != null) previous.cancel(true);
+            objClassifierPending.put(name, objClassifierReader.submit(() -> {
+                try {
+                    byte[] raw = StableFile.awaitJson(file, 300, 30_000);
+                    if (raw == null) {
+                        if (Files.exists(file)) Platform.runLater(() -> ActivityLog.add("[Object classifier] " + name
+                            + ": the file never became a complete JSON classifier - not recorded"));
+                        return;
+                    }
+                    Platform.runLater(() -> onObjectClassifierSaved(file, raw));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();   // a later change re-armed the read
+                }
+            }));
+        }
+    }
+
+    /**
+     * A replay found in the project the very classifier file its record holds, and wrote nothing (the Player's creation
+     * step). The new trace must hold it all the same, or a replay of that trace would lack it: recorded as restored
+     * by the replay, {@code found_in_project}. Called from the replay's script, on its own thread.
+     */
+    public void objectClassifierFoundByReplay(Path classifierFile) throws java.io.IOException {
+        fromReplay(classifierFile, null, true);
+    }
+
+    /**
+     * A replay wrote the classifier file its record holds ({@code replaced}: the name it kept the project's different
+     * file under, or null). Recorded now, not when the folder watcher gets to it: the replay's trace is written as soon
+     * as its last instruction ends, and must hold the file. Called from the replay's script, on its own thread; the
+     * watcher's later read finds it known and adds nothing.
+     */
+    public void objectClassifierRestoredByReplay(Path classifierFile, String replaced) throws java.io.IOException {
+        fromReplay(classifierFile, replaced, false);
+    }
+
+    private void fromReplay(Path classifierFile, String replaced, boolean foundInProject) throws java.io.IOException {
+        byte[] raw = Files.readAllBytes(classifierFile);
         String name = classifierFile.getFileName().toString().replaceAll("\\.json$", "");
-        long now = System.currentTimeMillis();
-        Long lastSeen = objClassifierWarnedAt.get(name);
-        if (lastSeen != null && now - lastSeen < 3000) return;
+        ObjectClassifierRestores.expect(name, io.qtrace.chain.Hashing.sha256Hex(raw), replaced);
+        // Queued before the replay's own "step done": recorded before the run's trace is written
+        Platform.runLater(() -> onObjectClassifierSaved(classifierFile, raw, foundInProject));
+    }
+
+    private void onObjectClassifierSaved(Path classifierFile, byte[] raw) {
+        onObjectClassifierSaved(classifierFile, raw, false);
+    }
+
+    private void onObjectClassifierSaved(Path classifierFile, byte[] raw, boolean foundInProject) {
+        String name = classifierFile.getFileName().toString().replaceAll("\\.json$", "");
         if (pauses.isPaused()) { pauses.missedChange("object classifier", 1); return; }
-        objClassifierWarnedAt.put(name, now);
 
         boolean nameValid = CLASSIFIER_NAME_PATTERN.matcher(name).matches();
         String user = QTraceController.currentContributor();
 
-        // Always record
-        JsonObject rec = new JsonObject();
-        rec.addProperty("name",              name);
-        rec.addProperty("saved_at",          Instant.now().toString());
-        rec.addProperty("saved_by_user",     user);
-        rec.addProperty("name_policy_valid", nameValid);
+        // What the classifier is (measurement, threshold, classes, components...) and a fingerprint + copy of its
+        // file, so the Player can replay with exactly this classifier.
+        JsonObject rec = ObjectClassifierFiles.record(name, raw, Instant.now(), user, nameValid);
+        // Saved again with the same content: nothing new to record.
+        for (JsonObject known : knownObjectClassifiers)
+            if (name.equals(known.get("name").getAsString()) && known.has("sha256")
+                    && known.get("sha256").equals(rec.get("sha256"))) return;
+        ObjectClassifierFiles.keepCopy(ObjectClassifierFiles.copiesDir(), rec, raw);
+        // A replay putting its recorded file back is not the user saving a classifier: kept in the record (so the
+        // replay's own trace stays replayable), without a "saved" event or a naming alert.
+        ObjectClassifierRestores.Restore restore = ObjectClassifierRestores.claim(name, rec.get("sha256").getAsString());
+        boolean restored = restore != null;
+        if (restored) rec.addProperty("restored_by_replay", true);
+        if (restored && foundInProject) rec.addProperty("found_in_project", true);
+        if (restored && restore.replaced() != null) rec.addProperty("replaced_project_file", restore.replaced());
+        byte[] previous = lastObjectClassifierRaw.put(name, raw);
+        boolean sameRule = !restored && previous != null && ObjectClassifierFiles.sameRule(previous, raw);
+        if (sameRule)
+            for (JsonObject known : knownObjectClassifiers)
+                if (name.equals(known.get("name").getAsString())) {
+                    ObjectClassifierFiles.keepSaveTime(rec, known);
+                    if (known.has("training")) rec.add("training", known.get("training").deepCopy());   // Save then Apply: same training
+                }
+        // How many objects the dialog trained it on (its log line): only for a classifier the user saved
+        if (!restored && !sameRule) {
+            JsonObject training = ObjectClassifierTraining.take(rec);
+            if (training != null) rec.add("training", training);
+        }
         knownObjectClassifiers.removeIf(o -> name.equals(o.get("name").getAsString()));
         knownObjectClassifiers.add(rec);
         notifyChanged();
-        ActivityLog.add("[Object classifier saved] " + name
+        // Save then Apply writes the file twice: QuPath changes only its save time. The record follows the file on
+        // disk (so the Player's fingerprint check holds) but the rule was already announced.
+        if (!restored && previous != null && ObjectClassifierFiles.sameRule(previous, raw)) return;
+        if (restored) {
+            // Not a save of the user's: no naming alert. Told all the same - the Logbook shows what goes into the record,
+            // and a project file the replay replaced is never replaced silently.
+            ActivityLog.add("[" + ObjectClassifierFiles.eventText(rec).replaceFirst(": ", "] "));
+            CaptureEvents.captured(CaptureEvents.CLASSIFIER, ObjectClassifierFiles.eventText(rec), rec, history.standalone());
+            return;
+        }
+        ActivityLog.add("[" + ObjectClassifierFiles.eventText(rec).replaceFirst(": ", "] ")
             + (nameValid ? "" : "  ⚠ name does not match naming policy"));
-        CaptureEvents.captured(CaptureEvents.CLASSIFIER, "Object classifier saved: " + name, rec, history.standalone());
+        CaptureEvents.captured(CaptureEvents.CLASSIFIER, ObjectClassifierFiles.eventText(rec), rec, history.standalone());
 
         if (!nameValid) {
             ActivityLog.add("  Expected : YYYYMMDD-SGI-ClassType-[...]");
@@ -3166,7 +3528,7 @@ public class ActionLogger implements WorkflowListener {
 
     // ── Classifier JSON parser ───────────────────────────────────────────────
 
-    private record ClassifierMeta(String type, String outputType, double resolutionUm,
+    record ClassifierMeta(String type, String outputType, double resolutionUm,
                                    JsonArray features, JsonArray channels, JsonArray scales,
                                    JsonArray classes, String localNormType, double localNormScale,
                                    JsonObject advancedParams) {}
@@ -3184,7 +3546,7 @@ public class ActionLogger implements WorkflowListener {
         boolean normDone       = false;
     }
 
-    private static ClassifierMeta parseClassifierMeta(String json) {
+    static ClassifierMeta parseClassifierMeta(String json) {
         String          type       = "Unknown";
         String          outputType = "Classification";
         double          resUm      = 0.0;
@@ -3249,6 +3611,10 @@ public class ActionLogger implements WorkflowListener {
             }
 
         } catch (Exception ignored) {}
+        // A thresholder ("Create thresholder") has no model and no outputChannels: its type is its rule, its classes
+        // are its classificationLabels.
+        if (PixelClassifierRule.threshold(json) != null) type = "Threshold";
+        if (classes.isEmpty()) classes = PixelClassifierRule.classes(json);
         JsonObject adv = new JsonObject();
         try { adv = extractAdvancedParams(JsonParser.parseString(json).getAsJsonObject()); }
         catch (Exception ignored) {}

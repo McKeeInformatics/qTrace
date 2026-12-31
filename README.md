@@ -4,6 +4,8 @@
 
 Open-source QuPath extension for real-time workflow provenance capture.
 
+![qTrace capturing a QuPath session live: each action lands as a line, the counters climb, the stamp seals the record](docs/screenshots/demo-qtrace.gif)
+
 ## What it does
 
 qTrace Core automatically records every analysis action performed in QuPath:

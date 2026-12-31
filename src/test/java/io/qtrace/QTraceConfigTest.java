@@ -41,6 +41,17 @@ class QTraceConfigTest {
     }
 
     @Test
+    void recordAtStartup_isOnUntilUnchecked_andSurvivesTheConfigFile() {
+        com.google.gson.Gson gson = new com.google.gson.Gson();
+        QTraceConfig cfg = gson.fromJson("{}", QTraceConfig.class);
+        assertTrue(cfg.isRecordAtStartup(), "nothing changes for whoever never opens Settings");
+        cfg.setRecordAtStartup(false);
+        assertFalse(gson.fromJson(gson.toJson(cfg), QTraceConfig.class).isRecordAtStartup());
+        cfg.setRecordAtStartup(true);
+        assertTrue(gson.fromJson(gson.toJson(cfg), QTraceConfig.class).isRecordAtStartup());
+    }
+
+    @Test
     void uploadReplayLogs_isFullUnlessChosen_andUnknownValuesMeanFull() {
         com.google.gson.Gson gson = new com.google.gson.Gson();
         QTraceConfig cfg = gson.fromJson("{}", QTraceConfig.class);
