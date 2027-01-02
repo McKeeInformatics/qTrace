@@ -113,6 +113,7 @@ public class ReportDialog {
                 exportPdf.setText(QTraceI18n.t("report.export.pdf"));
                 if (pdfBytes == null || pdfBytes.length == 0) {
                     if (log != null) log.accept(QTraceI18n.t("report.pdf.failed"));
+                    notSaved(qtrace.getFileName() + "\n" + QTraceI18n.t("outcome.report.why.noAnswer"));
                     return;
                 }
                 savePdf(stage, qtrace, pdfBytes, log);
@@ -121,6 +122,7 @@ public class ReportDialog {
                     exportPdf.setDisable(false);
                     exportPdf.setText(QTraceI18n.t("report.export.pdf"));
                     if (log != null) log.accept(QTraceI18n.t("report.pdf.failed"));
+                    notSaved(qtrace.getFileName() + "\n" + Outcome.reason(t));
                 });
                 return null;
             });
@@ -135,6 +137,13 @@ public class ReportDialog {
 
         stage.setScene(new Scene(root, 720, 560));
         stage.show();
+    }
+
+    /** The tool's name in the end-of-operation messages ({@link Outcome}). */
+    static final String SOURCE = "Report";
+
+    private static void notSaved(String detail) {
+        Outcomes.report(Outcome.failed(SOURCE, QTraceI18n.t("outcome.report.notSaved"), detail));
     }
 
     private static void savePdf(Stage stage, Path qtrace, byte[] pdfBytes, Consumer<String> log) {
@@ -154,8 +163,10 @@ public class ReportDialog {
         try {
             Files.write(target.toPath(), pdfBytes);
             if (log != null) log.accept(QTraceI18n.t("report.pdf.saved") + " " + target.getName());
+            Outcomes.report(Outcome.done(SOURCE, QTraceI18n.t("outcome.report.saved"), target.getName()));
         } catch (Exception ex) {
             if (log != null) log.accept(QTraceI18n.t("report.error") + ": " + ex.getMessage());
+            notSaved(target.getName() + "\n" + Outcome.reason(ex));
         }
     }
 
@@ -176,8 +187,10 @@ public class ReportDialog {
         try {
             Files.write(target.toPath(), markdown.getBytes(StandardCharsets.UTF_8));
             if (log != null) log.accept(QTraceI18n.t("report.saved") + " " + target.getName());
+            Outcomes.report(Outcome.done(SOURCE, QTraceI18n.t("outcome.report.saved"), target.getName()));
         } catch (Exception ex) {
             if (log != null) log.accept(QTraceI18n.t("report.error") + ": " + ex.getMessage());
+            notSaved(target.getName() + "\n" + Outcome.reason(ex));
         }
     }
 }

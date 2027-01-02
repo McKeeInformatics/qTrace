@@ -58,7 +58,9 @@ class StampOutcomeTest {
                     "replay.done", "replay.partial", "replay.failed", "replay.stopped", "replay.notOpened",
                     "replay.why.step", "replay.count", "replay.count.images", "replay.count.failed",
                     "zip.done", "zip.partial", "zip.failed", "zip.missing", "zip.why.noRecord",
-                    "close", "why.denied", "why.notFound"})
+                    "close", "why.denied", "why.notFound",
+                    "upload.done", "upload.failed", "upload.why.noAnswer", "upload.why.nothing", "upload.why.noChain", "import.done", "import.partial", "import.failed", "import.count",
+                    "report.done", "report.failed", "report.saved", "report.notSaved", "report.why.digest", "report.why.noAnswer", "reset.done", "reset.failed", "csv.done", "csv.failed", "csv.rows"})
                 assertNotNull(p.getProperty("outcome." + k), file + ": outcome." + k);
         }
     }

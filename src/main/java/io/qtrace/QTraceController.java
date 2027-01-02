@@ -1886,10 +1886,12 @@ public class QTraceController {
         }
         if (sel.kind() == PushSelection.Kind.NOTHING) {
             ActivityLog.add("☁ Nothing to push — export first.");
+            Outcomes.report(UploadOutcome.failed(null, QTraceI18n.t("outcome.upload.why.nothing")));
             return;
         }
         if (sel.kind() == PushSelection.Kind.NO_CHAIN) {
             ActivityLog.add("☁ chain.jsonl not found.");
+            Outcomes.report(UploadOutcome.failed(lastQtracePath.getFileName().toString(), QTraceI18n.t("outcome.upload.why.noChain")));
             return;
         }
         Path chainLog = sel.chainLogPath();
@@ -1929,6 +1931,7 @@ public class QTraceController {
             panel.setPushEnabled(false);
             panel.startPushProgress();
         }
+        String sent = lastQtracePath.getFileName().toString();
         ep.push(new WorkspacePush.Request(lastStamp, sel.certPath(), chainLog, lastQtracePath, classifiers,
               lastThumbnailPath, importedFiles, lastGeojsonPath, sel.recordId(), restampedFrom, objectClassifierFiles))
           .thenAccept(url -> {
@@ -1942,6 +1945,7 @@ public class QTraceController {
                       panel.setPushEnabled(true);
                   }
               }
+              Outcomes.report(UploadOutcome.of(sent, url));
           })
           .exceptionally(t -> {
               if (panel != null) {
@@ -1949,6 +1953,7 @@ public class QTraceController {
                   ActivityLog.add("☁ Push error: " + t.getMessage());
                   panel.setPushEnabled(true);
               }
+              Outcomes.report(UploadOutcome.failed(sent, Outcome.reason(t)));
               return null;
           });
     }
@@ -1985,6 +1990,7 @@ public class QTraceController {
             .thenAccept(digest -> Platform.runLater(() -> {
                 if (digest == null || digest.isBlank()) {
                     ActivityLog.add("▤ " + QTraceI18n.t("report.failed"));
+                    reportFailed(qtrace.getName(), QTraceI18n.t("outcome.report.why.digest"));
                     return;
                 }
                 String lang = QTraceConfig.get().getReportLanguage();
@@ -2011,9 +2017,14 @@ public class QTraceController {
             .exceptionally(t -> {
                 Platform.runLater(() -> {
                     ActivityLog.add("▤ " + QTraceI18n.t("report.error") + ": " + t.getMessage());
+                    reportFailed(qtrace.getName(), Outcome.reason(t));
                 });
                 return null;
             });
+    }
+
+    private static void reportFailed(String record, String why) {
+        Outcomes.report(Outcome.failed(ReportDialog.SOURCE, QTraceI18n.t("outcome.report.failed"), record + "\n" + why));
     }
 
     private void sendReportAndShow(QTracePlugin ep, Path qtrace, String digest, String lang) {
@@ -2021,15 +2032,18 @@ public class QTraceController {
           .thenAccept(markdown -> Platform.runLater(() -> {
               if (markdown == null || markdown.isBlank()) {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.failed"));
+                  reportFailed(qtrace.getFileName().toString(), QTraceI18n.t("outcome.report.why.noAnswer"));
               } else {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.ready"));
                   ReportDialog.show(qupath.getStage(), qtrace, markdown, ep,
                       msg -> { ActivityLog.add("▤ " + msg); });
+                  Outcomes.report(Outcome.done(ReportDialog.SOURCE, QTraceI18n.t("outcome.report.done"), qtrace.getFileName().toString()));
               }
           }))
           .exceptionally(t -> {
               Platform.runLater(() -> {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.error") + ": " + t.getMessage());
+                  reportFailed(qtrace.getFileName().toString(), Outcome.reason(t));
               });
               return null;
           });
@@ -2233,11 +2247,14 @@ public class QTraceController {
                     ActivityLog.add("— Reset — previous record set aside: " + a.getFileName()));
             } catch (IOException e) {
                 ActivityLog.add("WARNING: could not set the previous record aside: " + e.getMessage());
+                Outcomes.report(Outcome.failed("Reset", QTraceI18n.t("outcome.reset.failed"),
+                    getCurrentImageName() + "\n" + Outcome.reason(e)));
                 return; // keep the capture: a half reset would leave a record the next stamp extends
             }
         }
         if (level.emptiesImageHistory()) logger.fullReset(); else logger.resetCapture();
         afterReset();
+        Outcomes.report(Outcome.done("Reset", QTraceI18n.t("outcome.reset.done"), hasActiveImage() ? getCurrentImageName() : ""));
     }
 
     private void afterReset() {

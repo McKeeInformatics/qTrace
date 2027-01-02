@@ -60,6 +60,9 @@ public interface WorkspacePush {
         }
     }
 
+    /** How {@link #push} begins its answer when the user cancelled in the review before sending. */
+    String CANCELLED = "ERROR:Upload cancelled";
+
     /**
      * Sends the record, off the FX thread. Resolves to the workspace URL of the record, or to
      * {@code "ERROR:<reason>"} (or null) when nothing was sent.
