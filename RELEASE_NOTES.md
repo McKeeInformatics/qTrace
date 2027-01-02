@@ -1,3 +1,19 @@
+## What's new in v1.2.27
+
+### New - A padlock on the panel
+With the qTrace Encrypt module, a small padlock beside Play / Pause says whether the next stamps are encrypted.
+Green and closed, they are; grey and open, they stay readable. One click switches.
+Without the module there is no padlock, and nothing changes.
+
+### Player 0.1.13 - Shared encrypted records, and clearer messages
+An encrypted record shared with you opens by its ID, or by its whole link, with the Encrypt module.
+A session that added no instruction says so and points to **All** and to the sessions that have some, instead of an empty list.
+A record that cannot be opened says what to do: **Upload** it first if it is yours, or upload it again if its upload did not finish.
+
+### Under the hood
+Core can tell a module how an operation ended (Stamp, Upload, Report, Reset). Nothing is shown without such a module.
+
+
 ## What's new in v1.2.26
 
 ### New - Ready for encrypted records

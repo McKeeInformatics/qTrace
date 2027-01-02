@@ -504,6 +504,17 @@ class QTraceReplayPlayer {
         phase = p;
         phaseError = error;
         fireState();
+        Platform.runLater(this::reportEnd);
+    }
+
+    /** Tells the notification module how the replay ended; any other phase says nothing. */
+    private void reportEnd() {
+        try {
+            io.qtrace.Outcome end = ReplayOutcome.of(status());
+            if (end != null) io.qtrace.Outcomes.report(end);
+        } catch (LinkageError e) {
+            // A Core published before Outcomes: the Player shows its own status, as before.
+        }
     }
 
     boolean isLoaded()  { return !rows.isEmpty(); }
@@ -872,7 +883,8 @@ class QTraceReplayPlayer {
                 // Throwable, not Exception: an OutOfMemoryError on a very large record used to kill
                 // this thread silently and leave the spinner turning for ever.
                 if (leakGuard[0] != null) deleteTempDir(leakGuard[0]);
-                String reason = ex.getMessage() != null ? ex.getMessage()
+                String reason = ex instanceof java.nio.file.NoSuchFileException ? io.qtrace.QTraceI18n.f("outcome.why.notFound", ex.getMessage())
+                    : ex.getMessage() != null ? ex.getMessage()
                     : ex instanceof OutOfMemoryError ? "Not enough memory to read this record"
                     : ex.getClass().getSimpleName();
                 Platform.runLater(() -> {

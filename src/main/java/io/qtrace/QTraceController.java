@@ -1438,6 +1438,7 @@ public class QTraceController {
         if (ValidationStamper.closeIfOpen()) return; // Stamp clicked again: the dialog goes away (= Cancel)
         if (logger == null || !logger.hasSteps()) {
             ActivityLog.add("Nothing to record — no steps captured yet.");
+            Outcomes.report(StampOutcome.nothing(QTraceI18n.t("outcome.stamp.why.noSteps")));
             return;
         }
         // A paused capture left things out: the validator is told before stamping, and the record says it.
@@ -1478,6 +1479,7 @@ public class QTraceController {
                         changed.setHeaderText("The work on this image changed while the Stamp window was open");
                         changed.setContentText("Nothing was stamped. Click Stamp again to certify the image as it is now.");
                         changed.showAndWait();
+                        Outcomes.report(StampOutcome.nothing(QTraceI18n.t("outcome.stamp.why.changed")));
                         return;
                     }
                     lastStamp = stamp;
@@ -1493,10 +1495,11 @@ public class QTraceController {
                         ActivityLog.add("  notes      : " + stamp.notes());
                     if (panel != null) panel.setValidated(true, stamp.validator());
                     CaptureEvents.captured(CaptureEvents.STAMP, "Stamped by " + stamp.validator() + " · " + stamp.scope(), null);
-                    exportReport();
+                    Outcome outcome = exportReport();
                     refreshIntegrity();
                     // The record is on disk: views of the project update this one image.
                     if (now != null) StampEvents.stamped(now.getServer().getMetadata().getName());
+                    Outcomes.report(outcome);
                 },
                 () -> { ActivityLog.add("Record cancelled."); }
             );
@@ -1586,6 +1589,7 @@ public class QTraceController {
         a.setHeaderText("Your work on this image could not be saved");
         a.setContentText(message);
         a.showAndWait();
+        Outcomes.report(StampOutcome.nothing(message));
     }
 
     /** Creates the <project>/qTrace/{trace,geoJson,logs,gitTrack} subfolders on Stamp, when Project Folder mode is on. */
@@ -1663,11 +1667,15 @@ public class QTraceController {
         } catch (Exception ignored) { return null; }
     }
 
-    public void exportReport() {
+    /** Writes the open image's record, and its certificate when licensed. Says how it ended. */
+    public Outcome exportReport() {
         if (logger == null || !logger.hasSteps()) {
             ActivityLog.add("Nothing to export — capture steps first.");
-            return;
+            return StampOutcome.nothing(QTraceI18n.t("outcome.stamp.why.noSteps"));
         }
+        String image = getCurrentImageName();
+        boolean certExpected = false;
+        String certError = null, sealError = null;
         try {
             Path outDir  = QTraceConfig.get().outputExportDir();
             // Compliance builds a certificate for this stamp (below) — or nothing does and the
@@ -1736,7 +1744,8 @@ public class QTraceController {
                     if (certifies != null) ActivityLog.add("  certifies: " + certifies);
                 } catch (Exception ignored) {}
             }
-            if (ep != null && lastStamp != null) {
+            certExpected = ep != null && lastStamp != null;
+            if (certExpected) {
                 try {
                     JsonObject qtroot = JsonParser.parseString(Files.readString(outFile)).getAsJsonObject();
                     JsonArray sessions = qtroot.getAsJsonArray("sessions");
@@ -1766,12 +1775,14 @@ public class QTraceController {
                                 encryption.sealQtrace(certPath, outFile);
                                 ActivityLog.add(QTraceI18n.f("stamp.encrypt.sealed", encryption.recipients()));
                             } catch (Exception e) {
+                                sealError = Outcome.reason(e);
                                 ActivityLog.add(QTraceI18n.f("stamp.encrypt.error", e.getMessage()));
                             }
                         }
                         if (panel != null) panel.setPushEnabled(true);
                     }
                 } catch (Exception e) {
+                    certError = Outcome.reason(e);
                     ActivityLog.add("  .qtcert: " + e.getMessage());
                 }
             }
@@ -1779,7 +1790,9 @@ public class QTraceController {
                 + (lastStamp != null ? " · validated by " + lastStamp.validator() : ""));
         } catch (Exception e) {
             ActivityLog.add("Export error: " + e.getMessage());
+            return StampOutcome.written(image, Outcome.reason(e), certExpected, false, null, null);
         }
+        return StampOutcome.written(image, null, certExpected, lastCertPath != null, certError, sealError);
     }
 
     // ── Import objects from file (menu hook) ──────────────────────────────────
@@ -1873,10 +1886,12 @@ public class QTraceController {
         }
         if (sel.kind() == PushSelection.Kind.NOTHING) {
             ActivityLog.add("☁ Nothing to push — export first.");
+            Outcomes.report(UploadOutcome.failed(null, QTraceI18n.t("outcome.upload.why.nothing")));
             return;
         }
         if (sel.kind() == PushSelection.Kind.NO_CHAIN) {
             ActivityLog.add("☁ chain.jsonl not found.");
+            Outcomes.report(UploadOutcome.failed(lastQtracePath.getFileName().toString(), QTraceI18n.t("outcome.upload.why.noChain")));
             return;
         }
         Path chainLog = sel.chainLogPath();
@@ -1916,6 +1931,7 @@ public class QTraceController {
             panel.setPushEnabled(false);
             panel.startPushProgress();
         }
+        String sent = lastQtracePath.getFileName().toString();
         ep.push(new WorkspacePush.Request(lastStamp, sel.certPath(), chainLog, lastQtracePath, classifiers,
               lastThumbnailPath, importedFiles, lastGeojsonPath, sel.recordId(), restampedFrom, objectClassifierFiles))
           .thenAccept(url -> {
@@ -1929,6 +1945,7 @@ public class QTraceController {
                       panel.setPushEnabled(true);
                   }
               }
+              Outcomes.report(UploadOutcome.of(sent, url));
           })
           .exceptionally(t -> {
               if (panel != null) {
@@ -1936,6 +1953,7 @@ public class QTraceController {
                   ActivityLog.add("☁ Push error: " + t.getMessage());
                   panel.setPushEnabled(true);
               }
+              Outcomes.report(UploadOutcome.failed(sent, Outcome.reason(t)));
               return null;
           });
     }
@@ -1972,6 +1990,7 @@ public class QTraceController {
             .thenAccept(digest -> Platform.runLater(() -> {
                 if (digest == null || digest.isBlank()) {
                     ActivityLog.add("▤ " + QTraceI18n.t("report.failed"));
+                    reportFailed(qtrace.getName(), QTraceI18n.t("outcome.report.why.digest"));
                     return;
                 }
                 String lang = QTraceConfig.get().getReportLanguage();
@@ -1998,9 +2017,14 @@ public class QTraceController {
             .exceptionally(t -> {
                 Platform.runLater(() -> {
                     ActivityLog.add("▤ " + QTraceI18n.t("report.error") + ": " + t.getMessage());
+                    reportFailed(qtrace.getName(), Outcome.reason(t));
                 });
                 return null;
             });
+    }
+
+    private static void reportFailed(String record, String why) {
+        Outcomes.report(Outcome.failed(ReportDialog.SOURCE, QTraceI18n.t("outcome.report.failed"), record + "\n" + why));
     }
 
     private void sendReportAndShow(QTracePlugin ep, Path qtrace, String digest, String lang) {
@@ -2008,15 +2032,18 @@ public class QTraceController {
           .thenAccept(markdown -> Platform.runLater(() -> {
               if (markdown == null || markdown.isBlank()) {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.failed"));
+                  reportFailed(qtrace.getFileName().toString(), QTraceI18n.t("outcome.report.why.noAnswer"));
               } else {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.ready"));
                   ReportDialog.show(qupath.getStage(), qtrace, markdown, ep,
                       msg -> { ActivityLog.add("▤ " + msg); });
+                  Outcomes.report(Outcome.done(ReportDialog.SOURCE, QTraceI18n.t("outcome.report.done"), qtrace.getFileName().toString()));
               }
           }))
           .exceptionally(t -> {
               Platform.runLater(() -> {
                   ActivityLog.add("▤ " + QTraceI18n.t("report.error") + ": " + t.getMessage());
+                  reportFailed(qtrace.getFileName().toString(), Outcome.reason(t));
               });
               return null;
           });
@@ -2220,11 +2247,14 @@ public class QTraceController {
                     ActivityLog.add("— Reset — previous record set aside: " + a.getFileName()));
             } catch (IOException e) {
                 ActivityLog.add("WARNING: could not set the previous record aside: " + e.getMessage());
+                Outcomes.report(Outcome.failed("Reset", QTraceI18n.t("outcome.reset.failed"),
+                    getCurrentImageName() + "\n" + Outcome.reason(e)));
                 return; // keep the capture: a half reset would leave a record the next stamp extends
             }
         }
         if (level.emptiesImageHistory()) logger.fullReset(); else logger.resetCapture();
         afterReset();
+        Outcomes.report(Outcome.done("Reset", QTraceI18n.t("outcome.reset.done"), hasActiveImage() ? getCurrentImageName() : ""));
     }
 
     private void afterReset() {
