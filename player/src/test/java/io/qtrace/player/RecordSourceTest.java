@@ -90,7 +90,7 @@ class RecordSourceTest {
 
     @Test
     void refusalsAreExplained() {
-        assertThat(RecordSource.refusal(403)).contains("don't have access");
+        assertThat(RecordSource.refusal(403)).contains("click Upload first").contains("ask its owner");
         assertThat(RecordSource.refusal(401)).contains("Sign in");
         assertThat(RecordSource.refusal(404)).contains("not found");
         assertThat(RecordSource.refusal(500)).isNull();

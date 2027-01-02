@@ -1922,6 +1922,14 @@ class QTraceReplayPlayer {
         rowViews.clear();
         playlistBox.getChildren().clear();
         int total = rows.size();
+        if (total == 0 && loadedQtraceJson != null && sessionStrip) {
+            Label note = new Label(RecordSessions.emptyNote(sessionInstructionCounts, currentScope()));
+            note.setId("playlist-empty");
+            note.setWrapText(true);
+            note.setPadding(new Insets(24, 16, 24, 16));
+            Theme.text(note, MUTED);
+            playlistBox.getChildren().add(note);
+        }
         int packetShown = -1;
         for (int i = 0; i < total; i++) {
             PlaylistRow row = rows.get(i);

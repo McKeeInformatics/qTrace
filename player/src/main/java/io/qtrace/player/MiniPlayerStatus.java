@@ -41,7 +41,9 @@ record MiniPlayerStatus(Phase phase, String replayName, int stepCount, int step,
             case EMPTY      -> "No replay loaded — 📂 to open a .qtrace file or a qtc_… ID";
             case LOADING    -> "Loading the source .qtrace…";
             case LOAD_ERROR -> "✕ Could not open the replay: " + error;
-            case READY      -> "✓ Ready to play — " + replayName + " · " + stepCount + " instructions · ▶ play · ▶│ step by step";
+            case READY      -> stepCount == 0
+                ? "✓ Opened — " + replayName + " · nothing to play in this session · ⤢ to choose another"
+                : "✓ Ready to play — " + replayName + " · " + stepCount + " instructions · ▶ play · ▶│ step by step";
             case RUNNING    -> "⏳ " + where() + " · " + stepTitle + " — running…";
             case PAUSED     -> "⏸ Paused after step " + step + "/" + stepCount + " · ▶ resume";
             case FAILED     -> "❌ Step " + step + "/" + stepCount + " failed: " + error + " — ▶ continue · ⤢ details";

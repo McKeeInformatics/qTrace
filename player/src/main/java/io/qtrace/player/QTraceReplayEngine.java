@@ -128,7 +128,7 @@ public class QTraceReplayEngine {
             throws IOException, InterruptedException {
         io.qtrace.EncryptedRecord record = io.qtrace.EncryptedRecord.open(certId,
             fetchBytes(RecordSource.contentUrl(base, certId, "qtcert", token), 5),
-            fetchBytes(RecordSource.contentUrl(base, certId, "qtsession", token), 5), sealedQtrace, key);
+            fetchSealedSession(RecordSource.contentUrl(base, certId, "qtsession", token)), sealedQtrace, key);
         Map<String, Map<String, byte[]>> files = new LinkedHashMap<>();
         Map<String, Map<String, String>> failed = new LinkedHashMap<>();
         for (String[] kind : new String[][]{{"classifier", "classifiers"}, {"object-classifier", "object-classifiers"}}) {
@@ -159,6 +159,15 @@ public class QTraceReplayEngine {
             }
         }
         return new Opened(certId, record.qtrace(), key.isOwnIdentity(record.signer()), files, failed);
+    }
+
+    private static byte[] fetchSealedSession(String url) throws IOException, InterruptedException {
+        try {
+            return fetchBytes(url, 5);
+        } catch (StatusException e) {
+            if (e.status == 404) throw new IOException(RecordSource.UNFINISHED_UPLOAD, e);
+            throw e;
+        }
     }
 
     /** The decrypted files of one role written into {@code dir} (the Player's temp folder, its owner's only, deleted after). */

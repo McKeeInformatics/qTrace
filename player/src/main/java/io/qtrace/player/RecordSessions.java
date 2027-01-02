@@ -133,6 +133,22 @@ final class RecordSessions {
         return out;
     }
 
+    /**
+     * What an empty playlist says: a session lists only what it recorded itself, so one stamped
+     * without new work has nothing to play; the sessions that do are named.
+     *
+     * @param counts {@link #instructionCounts}; @param scope the session chosen, -1 for the whole history
+     */
+    static String emptyNote(List<Integer> counts, int scope) {
+        List<String> others = new ArrayList<>();
+        for (int i = 0; i < counts.size(); i++) if (i != scope && counts.get(i) > 0) others.add("#" + (i + 1));
+        if (scope < 0) return "This record has no instruction to replay.";
+        // The whole history also holds what was already on the image when a session started: no session lists it.
+        return "Session #" + (scope + 1) + " added no new instruction.\n"
+            + "Click All, left of session #1, to replay the whole history"
+            + (others.isEmpty() ? "." : ", or a session that has its own: " + String.join(", ", others) + ".");
+    }
+
     private static JsonArray sessions(String json) {
         if (json == null) return new JsonArray();
         try {

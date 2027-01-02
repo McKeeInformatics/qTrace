@@ -138,4 +138,12 @@ class RecordSessionsTest {
     void nothingReadableGivesNoNode() {
         assertEquals(List.of(), RecordSessions.nodes("not json", -1));
     }
+
+    @Test
+    void anEmptySessionNamesTheSessionsThatHaveInstructions() {
+        org.assertj.core.api.Assertions.assertThat(RecordSessions.emptyNote(List.of(3, 1, 0, 3, 1, 0), 5)).isEqualTo("Session #6 added no new instruction.\n"
+            + "Click All, left of session #1, to replay the whole history, or a session that has its own: #1, #2, #4, #5.");
+        org.assertj.core.api.Assertions.assertThat(RecordSessions.emptyNote(List.of(0, 0), 1)).endsWith("to replay the whole history.");
+        org.assertj.core.api.Assertions.assertThat(RecordSessions.emptyNote(List.of(0, 0), -1)).isEqualTo("This record has no instruction to replay.");
+    }
 }

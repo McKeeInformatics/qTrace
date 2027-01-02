@@ -42,6 +42,12 @@ class MiniPlayerStatusTest {
     }
 
     @Test
+    void ready_withNothingToPlay_saysSo() {
+        assertThat(new MiniPlayerStatus(Phase.READY, "qtc_01ABC", 0, 0, null, 1, 1, null, 0, 0, 0, 0).text())
+            .isEqualTo("✓ Opened — qtc_01ABC · nothing to play in this session · ⤢ to choose another");
+    }
+
+    @Test
     void loading_saysTheSourceIsLoading() {
         assertThat(base(Phase.LOADING).text()).isEqualTo("Loading the source .qtrace…");
     }
