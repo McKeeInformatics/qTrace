@@ -95,4 +95,17 @@ class RecordSourceTest {
         assertThat(RecordSource.refusal(404)).contains("not found");
         assertThat(RecordSource.refusal(500)).isNull();
     }
+
+    /** The key of an encrypted record's share link (lot E4) is taken apart before the link is shown, kept or logged. */
+    @Test
+    void theKeyOfAShareLinkIsTakenOutOfIt() {
+        String link = "https://www.qtrace.ca/share/g/abc_DEF-123", key = "AGE-SECRET-KEY-1QQQ";
+        org.junit.jupiter.api.Assertions.assertEquals(key, RecordSource.linkKey(link + "#k=" + key + " "));
+        org.junit.jupiter.api.Assertions.assertEquals(link, RecordSource.withoutKey(link + "#k=" + key));
+        org.junit.jupiter.api.Assertions.assertEquals(link, QTraceReplayEngine.keepLinkKey(link + "#k=" + key));
+        for (String none : new String[]{link, link + "#k=", "qtc_01ABC", "/tmp/a#k=b.qtrace"}) {
+            org.junit.jupiter.api.Assertions.assertNull(RecordSource.linkKey(none));
+            org.junit.jupiter.api.Assertions.assertEquals(none, QTraceReplayEngine.keepLinkKey(none));
+        }
+    }
 }

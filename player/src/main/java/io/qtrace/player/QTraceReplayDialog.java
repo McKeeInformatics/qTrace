@@ -116,7 +116,12 @@ class QTraceReplayDialog {
           + "-fx-cursor: hand;"
           + "-fx-padding: 7 0 7 0;"
         ));
-        runBtn.setOnAction(e -> runReplay(inputField.getText().strip(), stage));
+        runBtn.setOnAction(e -> {
+            // The key of an encrypted share link stays in memory: neither shown nor logged.
+            String given = inputField.getText().strip(), input = QTraceReplayEngine.keepLinkKey(given);
+            if (!input.equals(given)) inputField.setText(input);
+            runReplay(input, stage);
+        });
 
         // Allow Enter key to trigger Run
         inputField.setOnAction(e -> runBtn.fire());

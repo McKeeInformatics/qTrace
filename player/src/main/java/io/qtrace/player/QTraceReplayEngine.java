@@ -69,6 +69,19 @@ public class QTraceReplayEngine {
     private static final Map<String, String> CERT_BY_TOKEN = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<String, String> TOKEN_BY_CERT = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** The key of an encrypted share link, by its token: for this session only, never written anywhere. */
+    private static final Map<String, String> KEY_BY_TOKEN = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Keeps the key of a share link in memory and gives the link without it: what follows never sees the secret. */
+    static String keepLinkKey(String source) {
+        String key = RecordSource.linkKey(source);
+        if (key == null) return source;
+        String link = RecordSource.withoutKey(source);
+        String token = RecordSource.parse(link).token();
+        if (token != null) KEY_BY_TOKEN.put(token, key);
+        return link;
+    }
+
     // ── Public API ────────────────────────────────────────────────────────────
 
     /**
@@ -78,6 +91,7 @@ public class QTraceReplayEngine {
      */
     public static String downloadQtrace(String source) throws IOException, InterruptedException {
         if (source == null || source.isBlank()) throw new IllegalArgumentException("source is blank");
+        source = keepLinkKey(source);
 
         RecordSource src = RecordSource.parse(source);
         if (src.local()) return readable(Files.readString(Path.of(source)));
@@ -97,7 +111,7 @@ public class QTraceReplayEngine {
         if (!io.qtrace.SealedRecord.isAge(stored)) return new String(stored, java.nio.charset.StandardCharsets.UTF_8);
         io.qtrace.PayloadCipher cipher = io.qtrace.PayloadCiphers.entitled();
         if (cipher == null) throw new io.qtrace.EncryptedRecordException();
-        opened = openEncrypted(BASE_URL, certId, token, stored, cipher.opening());
+        opened = openEncrypted(BASE_URL, certId, token, stored, cipher.opening(certId, token, token == null ? null : KEY_BY_TOKEN.get(token)));
         io.qtrace.ActivityLog.add(io.qtrace.QTraceI18n.f(opened.own() ? "record.encrypted.opened" : "record.encrypted.otherSigner", certId));
         return opened.qtrace();
     }

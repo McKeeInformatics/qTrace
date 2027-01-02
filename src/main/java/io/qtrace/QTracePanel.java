@@ -268,7 +268,11 @@ public class QTracePanel {
         captureBadge.setOnMouseClicked(e -> {
             if (controller.hasActiveImage()) controller.setCapturePaused(!controller.isCapturePaused());
         });
-        HBox box = new HBox(5, autosaveLabel, captureBadge);
+        // The Encrypt module's padlock, attached to Recording / Paused.
+        EncryptBadge encrypt = new EncryptBadge(16, () -> QTraceSettingsDialog.show(qupath));
+        PayloadCiphers.onChange(this, () -> Platform.runLater(encrypt::refresh));
+        ModuleEntitlements.onChange(encrypt, () -> Platform.runLater(encrypt::refresh));
+        HBox box = new HBox(5, autosaveLabel, captureBadge, encrypt);
         box.setAlignment(Pos.CENTER_RIGHT);
         autosaveTicker = new Timeline(new KeyFrame(Duration.seconds(5), e -> renderAutosave()));
         autosaveTicker.setCycleCount(Timeline.INDEFINITE);

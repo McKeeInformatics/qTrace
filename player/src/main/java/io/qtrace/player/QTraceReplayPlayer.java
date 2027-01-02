@@ -704,8 +704,11 @@ class QTraceReplayPlayer {
 
     // Package-private (not private) so the screenshot harness — same io.qtrace package,
     // see PlayerScreenshotHarness — can load a fixture without going through the UI.
-    void loadQtrace(String source) {
-        if (source.isBlank()) return;
+    void loadQtrace(String given) {
+        if (given.isBlank()) return;
+        // The key of an encrypted share link stays in memory: not in the field, the recents, the log or the trace.
+        String source = QTraceReplayEngine.keepLinkKey(given);
+        if (!source.equals(given)) inputField.setText(source);
         setPhase(MiniPlayerStatus.Phase.LOADING, null);
         infoLabel.setText("Downloading…");
         loadingSpinner.setVisible(true);

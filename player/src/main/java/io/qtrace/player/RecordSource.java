@@ -55,6 +55,20 @@ record RecordSource(String certId, String token, boolean local) {
         return new RecordSource(null, null, true);
     }
 
+    private static final String LINK_KEY = "#k=";
+
+    /** The key an encrypted record's share link carries after {@code #k=}, or null. A secret: see {@link #withoutKey}. */
+    static String linkKey(String source) {
+        int i = source.indexOf(SHARE) < 0 ? -1 : source.indexOf(LINK_KEY);
+        String key = i < 0 ? "" : source.substring(i + LINK_KEY.length()).strip();
+        return key.isEmpty() ? null : key;
+    }
+
+    /** The source without that key: the form that is shown, remembered and logged. */
+    static String withoutKey(String source) {
+        return linkKey(source) == null ? source : source.substring(0, source.indexOf(LINK_KEY));
+    }
+
     /** A certified record's ID (qtc_…) or a basic one's (qtb_…). */
     static boolean isRecordId(String s) {
         return s != null && (s.startsWith("qtc_") || s.startsWith("qtb_"));

@@ -62,6 +62,11 @@ public final class PayloadCiphers {
         LISTENERS.put(owner, listener);
     }
 
+    /** What the padlock of the panels shows has changed: Encrypt turned on here, or its default changed. */
+    public static void changed() {
+        for (Runnable l : LISTENERS.values()) l.run();
+    }
+
     static void clear() {
         synchronized (CIPHERS) { CIPHERS.clear(); }
         LISTENERS.clear();

@@ -56,6 +56,7 @@ public final class QTraceMiniPanel {
     private double dragDx, dragDy;
 
     private Circle captureDot;
+    private EncryptBadge encryptBadge;
     private Node pauseIcon, startIcon, resumeSpinner;
     private boolean resuming; // ▶ Start was double-clicked: the last project and image are opening
     private StackPane statusBox;
@@ -97,6 +98,7 @@ public final class QTraceMiniPanel {
         PanelExtensions.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
         Players.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
         PendingModules.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
+        PayloadCiphers.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
         VersionGraphs.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
         ToolWelcomes.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
         PanelProfile.onChange(QTraceMiniPanel.class, () -> javafx.application.Platform.runLater(this::rebuild));
@@ -212,6 +214,12 @@ public final class QTraceMiniPanel {
         });
         dotBox.setPadding(new Insets(3, 0, 12, 0));
         nodes.add(dotBox);
+        // The Encrypt module's padlock, attached to the dot: no gap between the two.
+        encryptBadge = new EncryptBadge(19, () -> QTraceSettingsDialog.show(qupath));
+        TourHighlight.tag(encryptBadge, "encrypt");
+        if (encryptBadge.isManaged()) dotBox.setPadding(new Insets(3, 0, 1, 0));
+        VBox.setMargin(encryptBadge, new Insets(0, 0, 8, 0));
+        nodes.add(encryptBadge);
 
         // Integrity alert for the open image — hidden unless its stamp no longer holds.
         integrityBadge = new Label();
@@ -396,6 +404,7 @@ public final class QTraceMiniPanel {
     /** Re-renders from the panel's state — on every state change. FX thread. */
     private void refresh() {
         boolean recording = panel.isRecordingActive();
+        if (encryptBadge != null) encryptBadge.refresh();
         // ▶ Start with no project open; then a red dot while recording, grey pause bars otherwise.
         boolean start = !recording && controller.needsProject();
         startIcon.setVisible(start && !resuming);
