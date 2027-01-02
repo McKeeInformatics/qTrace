@@ -278,6 +278,7 @@ final class ProjectRunHook {
             DialogLook.apply(d, "Stamped " + done + " of " + results.size() + " images", run.scriptName(),
                 DialogLook.text(String.join("\n", lines)), ButtonType.OK, DialogLook.BLUE, null);
             d.show();
+            Outcomes.report(StampOutcome.batch(done, results.size(), run.scriptName()));
         });
     }
 
